@@ -1,0 +1,33 @@
+// From the repository root, render with dot -Tpng docs/architecture.dot -o architecture.png
+digraph Radar {
+  graph [bgcolor="#F7F9FC", pad=0.28, ranksep=0.32, nodesep=0.28, dpi=180, splines=polyline]
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=15,
+        color="#B5C9DD", fontcolor="#182E48", fillcolor="white", penwidth=1.2,
+        margin="0.19,0.12", height=0.64]
+  edge [color="#728BA3", penwidth=1.45, arrowsize=0.67]
+
+  form [label=<<B>Start radar scan</B><BR/><FONT POINT-SIZE="12">Search settings in Streamlit</FONT>>]
+  cache [label=<<B>arXiv API</B><BR/><FONT POINT-SIZE="12">Fetch by category and date<BR/>Cache metadata for up to one hour</FONT>>]
+  topics [label=<<B>Research interests</B><BR/><FONT POINT-SIZE="12">Split the input into topics<BR/>Remove duplicates</FONT>>, width=2.9]
+  { rank=same; cache; topics }
+  form -> {cache topics}
+
+  score [label=<<B>Score each paper for each topic</B><BR/><FONT POINT-SIZE="12" COLOR="#D3E5FD">Run the selected mode on the Streamlit server</FONT>>,
+         fillcolor="#172F4E", color="#172F4E", fontcolor="white"]
+  cache -> score
+  topics -> score
+
+  { rank=same
+    hybrid [label=<<B>Hybrid</B><BR/><FONT POINT-SIZE="12">Title and abstract similarity<BR/>plus word coverage</FONT>>,
+            fillcolor="#DDF5EE", color="#59B3A1", fontcolor="#075E53", width=2.2]
+    semantic [label=<<B>Semantic</B><BR/><FONT POINT-SIZE="12">Abstract similarity<BR/>using MiniLM</FONT>>, width=2.2]
+    keyword [label=<<B>Keyword</B><BR/><FONT POINT-SIZE="12">Word coverage in<BR/>the abstract</FONT>>, width=2.2]
+  }
+  score -> {hybrid semantic keyword}
+  ranker [label=<<B>Keep the strongest topic per paper</B><BR/><FONT POINT-SIZE="12" COLOR="#D3E5FD">Apply the minimum score and sort by relevance</FONT>>,
+          fillcolor="#172F4E", color="#172F4E", fontcolor="white"]
+  {hybrid semantic keyword} -> ranker
+  preview [label=<<B>Search results</B><BR/><FONT POINT-SIZE="12">Excerpts, keywords and links</FONT>>]
+  export [label=<<B>Markdown download</B><BR/><FONT POINT-SIZE="12">All matches and scan settings</FONT>>]
+  ranker -> {preview export}
+}

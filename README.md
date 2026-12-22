@@ -1,55 +1,136 @@
 # arXiv Radar
 
-[Open the Streamlit app](https://arxiv-radar.streamlit.app) · [Browse arXiv categories](https://arxiv.org/category_taxonomy) · [Test results](https://github.com/devimisra/arxiv-radar/actions/workflows/test.yml)
+**Spend less time searching for papers and more time reading them.**
 
-Find recent arXiv papers by research topic. Each result shows the topic that matched best, a sentence quoted from the abstract, up to three keywords and links to the paper and PDF. You can download the complete ranked list as Markdown.
+Tell arXiv Radar what you study. It ranks recent papers by how closely they match your interests and shows the most relevant sentence from each abstract.
 
-**No account, API key or paid inference service is required.** The app retrieves public metadata from arXiv. It scores papers on the machine running Streamlit. The search terms you enter are used there, and only the category and date range go into the arXiv query.
+**[Open arXiv Radar](https://arxiv-radar.streamlit.app)** · Free to use · No account or API key required
 
-## Find papers
+![A seven-day Hybrid search in high-energy astrophysics. The first paper matches gamma ray bursts with a score of 0.727 and shows a passage from the abstract.](docs/hybrid-search.png)
 
-1. Enter one category, such as `astro-ph.HE`, and one or more topics separated by commas or new lines. Try `supernova remnants, gamma-ray bursts`.
-2. Select a window of 1–14 days. Start with **Hybrid** and a minimum score of **0.45**. Raise it for a shorter reading list or lower it to explore more papers.
-3. Select **Start radar scan**. Results are ordered by score, then by most recent submission. Open **Full abstract** to read the quote in context.
-4. **Download all matches** saves every page of results with the original settings and scan time. Changing the sidebar only affects the next scan.
+*A seven-day search in high-energy astrophysics found 25 matches among 142 submissions. Your results will change as new papers arrive.*
 
-## How matching works
+[Quick start](#quick-start) · [Search modes](#choose-a-search-mode) · [FAQ](#frequently-asked-questions) · [Technical details](#technical-details)
 
-| Mode and default cutoff | How the score is calculated | What it needs |
+## What you can do
+
+- **Follow several topics at once.** Each paper appears once, with its strongest matching topic.
+- **Decide what to read.** Skim the quoted passage and up to three keywords, expand the abstract or open the PDF.
+- **Save a reading list.** Download every match, including links, scores, full abstracts and the settings you used.
+
+## Quick start
+
+To try the search pictured above, [open the app](https://arxiv-radar.streamlit.app) and select **Start radar scan**. The example is already filled in.
+
+1. In the sidebar, enter one [arXiv category code](https://arxiv.org/category_taxonomy) under **arXiv category**.
+2. Enter specific topics under **Research interests**. Separate them with commas or put each on a new line.
+3. Start with **7 days**, **Hybrid** and a **minimum score of 0.45**. Select **Start radar scan**.
+4. Open **Full abstract** to read a passage in context. Select a paper title to visit arXiv, or **Download all matches (.md)** to save all pages in one Markdown file.
+
+### Searches to try
+
+| Field | Category | Copy into Research interests |
 | --- | --- | --- |
-| **Hybrid** · 0.45 | 40% title similarity, 40% abstract similarity and 20% word coverage | A cached MiniLM model or an anonymous first download |
-| Semantic · 0.50 | Cosine similarity between the abstract and each topic | The same MiniLM model |
-| Keyword · 0.50 | Fraction of distinct words from a topic that appear in the abstract, ignoring case and punctuation | No model or model download |
+| High-energy astrophysics | `astro-ph.HE` | `supernova remnants, gamma-ray bursts` |
+| Machine learning | `cs.LG` | `low-rank adaptation, model quantization` |
+| Language processing | `cs.CL` | `multilingual retrieval, machine translation` |
+| Neuroscience | `q-bio.NC` | `visual perception, neural decoding` |
+| Quantum physics | `quant-ph` | `single-photon sources, optical cavities` |
 
-Hybrid uses cosine similarity between normalized MiniLM embeddings. For each topic it also measures the fraction of distinct topic words found in the title and in the abstract, then averages those two fractions. This handles hyphens and simple plurals and ignores common connecting words. If a title is missing, the abstract supplies both fields.
+Keep words together when they describe one idea. For example, `pulsar timing` is one topic. Entering `pulsar, timing` lets a paper match either topic independently.
 
-For example, a title similarity of 0.70, abstract similarity of 0.50 and word coverage of 0.75 give a hybrid score of `0.40 × 0.70 + 0.40 × 0.50 + 0.20 × 0.75 = 0.63`. Results and downloads show the three components for the winning topic.
+## Choose a search mode
 
-Each topic gets its own score. The highest score wins and must meet the selected cutoff. Keyword mode requires at least one matching word. Scores are ranking signals and have different meanings across modes. A score of 0.63 does not imply a 63% probability of relevance.
+| Mode | When to use it | Starting score |
+| --- | --- | --- |
+| **Hybrid** | Start here. It considers the meaning of the title and abstract and gives extra weight to words you used. | 0.45 |
+| **Semantic** | Try this when authors use different terms for the same idea. It compares your topic with the meaning of the abstract. | 0.50 |
+| **Keyword** | Use this for specific terms such as `JWST` or `QLoRA`. It counts topic words in the abstract and needs no model download. | 0.50 |
 
-The app compares the winning topic with sentences from the abstract and quotes the closest one. It ranks individual terms and short phrases by frequency, giving extra weight to the title. A matching sentence may describe background or methods. Check the paper for the authors' conclusions.
+A paper appears if **any one** of your topics meets the minimum score. The best matches come first, with newer papers first in a tie. Compare scores within the same mode. The scores measure similarity and shouldn't be read as probabilities.
 
-### Data and model availability
+## Frequently asked questions
 
-- arXiv Radar pages through the [arXiv API](https://info.arxiv.org/help/api/user-manual.html) by first submission date and applies a rolling UTC cutoff. A revision of an older paper does not count as a new submission. Public metadata is cached for up to one hour. Fetching new records requires internet access.
-- The first Hybrid or Semantic scan with papers may download a pinned revision of [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) into the local Hugging Face cache. The model runs on the CPU. Hosts with temporary storage may need to download it again after restarting. MiniLM considers the first 256 word pieces of long abstracts for similarity. Hybrid word coverage uses the entire abstract.
-- If the model cannot load or run, the app labels the scan **Keyword fallback** and keeps the selected threshold. Choose **Keyword** directly to skip all model access. There are no text generation requests or per-paper inference fees.
+**Why did I get no results?**
 
-## Run locally
+- **No new submissions** — Check the category code and extend **Days back** up to 14 days. The date filter uses the first submission date, so a revision of an older paper won't count as new.
+- **No matches** — Lower **Minimum score** by 0.05 and scan again. Raise it if your reading list gets too long.
 
-Use Python 3.10–3.12. From the repository directory, run the following in a virtual environment.
+**Why is my first scan slow?**
+
+The app fetches papers from arXiv and may need to download the matching model. Busy categories can take longer. Try a shorter window or **Keyword** mode. If arXiv reports too many requests, wait a few minutes before retrying.
+
+**What does “Keyword fallback” mean?**
+
+The model couldn't load or run. The app switched to keyword matching and kept your minimum score. You can still read and download the results.
+
+**Is the quoted sentence a summary?**
+
+It's a passage from the original abstract chosen for its similarity to your topic. It might describe the background or methods. Check the full abstract or paper for the authors' conclusions.
+
+**Where do my search terms go?**
+
+On the hosted app, the Streamlit server compares your topics with the papers. Only the category and dates go into the arXiv query. If you run the app locally, your computer handles the comparison.
+
+**Why does my download show earlier settings?**
+
+The report reflects your last completed scan. Select **Start radar scan** after changing the sidebar to update the results and download.
+
+## Technical details
+
+<details>
+<summary><strong>Architecture and scoring</strong></summary>
+
+![arXiv metadata and research topics feed the selected scoring mode. The app keeps the best topic for each paper, filters by score and exports the ranked matches.](architecture.png)
+
+[Diagram source](docs/architecture.dot) · [Streamlit interface](main.py) · [Retrieval and ranking](utils.py)
+
+The app pages through the [arXiv API](https://info.arxiv.org/help/api/user-manual.html), caches public metadata for up to an hour and applies a rolling 1–14 day window in UTC. It scores each paper separately for each topic before choosing the highest score.
+
+**Hybrid and Semantic** use cosine similarity between normalized embeddings from a pinned version of [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2). The model runs on the CPU and uses the first 256 word pieces of long abstracts for similarity. The first download is anonymous. A host that clears its cache may need to download the weights again.
+
+**Hybrid** combines title similarity (40%), abstract similarity (40%) and word coverage (20%). Coverage is the average fraction of distinct topic words found in the title and in the full abstract. It accounts for hyphens and simple plurals and ignores common connecting words. If the title is missing, the abstract supplies both fields.
+
+The first result in the screenshot scores **0.727** for `gamma ray bursts` based on these three components.
+
+```text
+0.40 × 0.735  +  0.40 × 0.583  +  0.20 × 1.000  ≈  0.727
+```
+
+**Semantic** uses abstract similarity alone. **Keyword** divides the number of distinct topic words found in the abstract by the number in the topic, ignoring punctuation and case. It requires at least one matching word.
+
+</details>
+
+<details>
+<summary><strong>Install and run locally</strong></summary>
+
+Use Python 3.10–3.12 and Git. From a terminal, clone the repository and create a virtual environment.
+
+```bash
+git clone https://github.com/devimisra/arxiv-radar.git
+cd arxiv-radar
+python -m venv venv
+```
+
+Activate the environment with `source venv/bin/activate` on macOS or Linux, or `.\venv\Scripts\Activate.ps1` in Windows PowerShell. Then run the following commands.
 
 ```bash
 python -m pip install -r requirements.txt
 python -m streamlit run main.py
 ```
 
-Open the local URL printed by Streamlit. The same entry point works on Streamlit Community Cloud. Leave the app secrets empty.
+Open the local URL printed by Streamlit. Fetching new papers requires internet access. You can also deploy `main.py` on Streamlit Community Cloud with the secrets section empty.
 
-## Use the pipeline from Python
+</details>
+
+<details>
+<summary><strong>Search from Python</strong></summary>
+
+After installation, run this example from the repository directory to print the top five matches from the last seven days.
 
 ```python
 from datetime import datetime, timedelta, timezone
+
 from utils import fetch_arxiv_papers, load_embedding_model, rank_papers
 
 now = datetime.now(timezone.utc)
@@ -58,33 +139,50 @@ papers = fetch_arxiv_papers("astro-ph.HE", cutoff.date(), now.date())
 recent = [paper for paper in papers if cutoff <= paper.published <= now]
 topics = ("supernova remnants", "gamma-ray bursts")
 
-# Pass hybrid=False for abstract-only similarity. Omit model for keyword search.
 matches = rank_papers(recent, topics, threshold=0.45, model=load_embedding_model())
 for match in matches[:5]:
     print(match.paper.title, match.topic, round(match.score, 3))
     print(match.excerpt, match.paper.url)
 ```
 
-## Tests and ranking evaluation
+For Semantic search, pass `hybrid=False` alongside the model. For Keyword search, omit the `model` argument. Set `threshold=0.50` to match the starting score for either mode.
+
+</details>
+
+<details>
+<summary><strong>Benchmark results and tests</strong></summary>
+
+The [benchmark](benchmarks/retrieval.json) contains **40 synthetic papers and 15 queries** in three categories. Each query is evaluated against every paper in its category. Grades are 2 for a direct match, 1 for a related paper and 0 otherwise. We used these examples to choose the starting cutoff, so the results are a check on this dataset and may differ on new searches.
+
+| Mode | Minimum score | MRR | Hit@3 | Precision@3 | Recall@3 | NDCG@3 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Semantic | None | 0.736 | 0.933 | 0.533 | 0.533 | 0.526 |
+| Hybrid | None | 0.867 | 1.000 | 0.667 | 0.683 | 0.738 |
+| Semantic | 0.45 | 0.656 | 0.800 | 0.378 | 0.378 | 0.397 |
+| Hybrid | 0.45 | 0.733 | 0.800 | 0.400 | 0.389 | 0.516 |
+| Semantic | 0.50 | 0.567 | 0.667 | 0.311 | 0.300 | 0.319 |
+| Hybrid | 0.50 | 0.533 | 0.600 | 0.289 | 0.267 | 0.361 |
+
+Without a cutoff, Hybrid placed a relevant paper in the first three results for all 15 queries. At 0.45, it did so for 12. This is why lowering the cutoff can help when a search returns too few papers.
+
+The [evaluation script](evaluate.py) averages each metric across queries. Grades 1 and 2 both count as relevant.
+
+- **MRR** averages the reciprocal rank of the first relevant paper. A search with no relevant result scores zero.
+- **Hit@3** measures the fraction of searches with a relevant paper in the top three.
+- **Precision@3** divides relevant papers in the first three positions by three. Empty slots count as misses.
+- **Recall@3** measures the fraction of all relevant papers for a query that appear in the top three.
+- **NDCG@3** compares the top three with the ideal ordering, giving more credit to direct matches near the top. It uses gain `2^grade − 1` and discount `1 / log2(rank + 1)`.
+
+After installing the app dependencies, run the tests and reproduce the comparison.
 
 ```bash
 python -m pip install pytest
-python -m pytest -m "not model"  # Offline, including simulated arXiv and Streamlit scans
-python -m pytest                 # Also evaluates the actual MiniLM model
-python evaluate.py               # Compare the two MiniLM ranking methods
+python -m pytest -m "not model"  # Offline tests
+python -m pytest                 # Includes the MiniLM tests
+python evaluate.py               # Reproduce the table
 python evaluate.py --k 5 --threshold 0.40 --verbose
 ```
 
-The [benchmark](benchmarks/retrieval.json) contains 40 synthetic title and abstract pairs and 15 queries across three categories. Each query is evaluated against every paper in its category. Grades are 2 for a direct match, 1 for a related paper and 0 for an unlisted paper. These judgments are illustrative. The benchmark is small and was used to choose the starting cutoff, so its scores cannot establish performance on unseen searches.
+[GitHub Actions](https://github.com/devimisra/arxiv-radar/actions/workflows/test.yml) runs the tests on pushes and pull requests to `main`.
 
-The evaluation uses the same ranking code as the app and reports both modes before filtering, at 0.50 and at the selected cutoff. It averages each metric across queries. A relevant paper has grade 1 or 2.
-
-| Metric | What it measures |
-| --- | --- |
-| MRR | Reciprocal rank of the first relevant paper, averaged across searches. A search with no relevant result scores zero. |
-| Hit@K | Fraction of queries with at least one relevant paper in the first K positions. |
-| Precision@K | Relevant papers in the first K positions divided by K. Empty slots count as misses. |
-| Recall@K | Fraction of all relevant papers in the category retrieved in the first K positions. |
-| NDCG@K | Rank quality relative to the ideal ordering, with gain `2^grade − 1` discounted by `log2(rank + 1)`. |
-
-GitHub Actions runs the offline tests and the model evaluation on changes to `main`. Model tests use cached weights when available and otherwise download them anonymously. The suite also checks date filtering, keyword fallback, excerpt extraction, pagination and exports.
+</details>
