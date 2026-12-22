@@ -12,6 +12,12 @@ import numpy as np
 
 
 MODEL_ID = "sentence-transformers/all-MiniLM-L6-v2"
+DEFAULT_SCORES = {"Hybrid": 0.45, "Semantic": 0.50, "Keyword": 0.50}
+TITLE_WEIGHT, ABSTRACT_WEIGHT, WORD_WEIGHT = 0.40, 0.40, 0.20
+HYBRID_DESCRIPTION = (
+    f"{TITLE_WEIGHT:.0%} title similarity · {ABSTRACT_WEIGHT:.0%} abstract similarity · "
+    f"{WORD_WEIGHT:.0%} word coverage"
+)
 MODEL_REVISION = "c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
 # Only the CPU model, tokenizer and pooling configuration are needed.
 MODEL_FILES = (
@@ -50,12 +56,26 @@ class Paper:
 
 
 @dataclass(frozen=True)
+class HybridScore:
+    title: float
+    abstract: float
+    coverage: float
+
+    def describe(self):
+        return (
+            f"Title similarity {self.title:.3f} · Abstract similarity {self.abstract:.3f} · "
+            f"Word coverage {self.coverage:.3f}"
+        )
+
+
+@dataclass(frozen=True)
 class Match:
     paper: Paper
     score: float
     topic: str
     excerpt: str
     keywords: tuple[str, ...]
+    breakdown: HybridScore | None = None
 
 
 @dataclass(frozen=True)
@@ -224,42 +244,93 @@ def _keyword_matches(papers, topics, threshold):
         yield Match(paper, scores[best], topics[best], excerpt, _keywords(paper))
 
 
-def _semantic_matches(papers, topics, threshold, model):
+def _hybrid_terms(text):
+    """Match hyphenated phrases and simple plurals like 'remnants' and 'bursts'."""
+    words = _words(text) - {"a", "an", "the", "of", "on", "in", "for", "and", "by", "to", "with"}
+    return {
+        (
+            word[:-1]
+            if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "is", "us", "ics"))
+            else word
+        )
+        for word in words
+    }
+
+
+def _word_coverage(titles, abstracts, topics):
+    """Average distinct topic-word coverage in each field, independently per topic."""
+    queries = [_hybrid_terms(topic) for topic in topics]
+    coverage = np.zeros((len(titles), len(queries)), dtype=np.float32)
+    for i, (title, abstract) in enumerate(zip(titles, abstracts)):
+        title_words, abstract_words = _hybrid_terms(title), _hybrid_terms(abstract)
+        for j, query in enumerate(queries):
+            if query:
+                hits = len(query & title_words) + len(query & abstract_words)
+                coverage[i, j] = hits / (2 * len(query))
+    return coverage
+
+
+def _semantic_matches(papers, topics, threshold, model, hybrid):
     topic_vectors = _encode(model, topics)
-    vectors = _encode(model, (p.summary for p in papers))
-    scores = np.clip(vectors @ topic_vectors.T, -1.0, 1.0)
+    abstracts = [p.summary for p in papers]
+    abstract_scores = np.clip(_encode(model, abstracts) @ topic_vectors.T, -1.0, 1.0)
+    if hybrid:
+        # arxiv.py uses "0" for a missing title. Keep all the evidence in the abstract then.
+        titles = [p.title if p.title.strip() not in ("", "0") else p.summary for p in papers]
+        title_scores = np.clip(_encode(model, titles) @ topic_vectors.T, -1.0, 1.0)
+        coverage = _word_coverage(titles, abstracts, topics)
+        # Combine evidence for the SAME topic before picking the winning topic.
+        scores = np.clip(
+            TITLE_WEIGHT * title_scores
+            + ABSTRACT_WEIGHT * abstract_scores
+            + WORD_WEIGHT * coverage,
+            -1.0,
+            1.0,
+        )
+    else:
+        scores = abstract_scores
+
     candidates = []
-    for paper, row in zip(papers, scores):
+    for i, (paper, row) in enumerate(zip(papers, scores)):
         best = int(row.argmax())
         score = float(row[best])
         if score >= threshold:
-            candidates.append((paper, best, score, _sentences(paper.summary)))
+            breakdown = None
+            if hybrid:
+                breakdown = HybridScore(
+                    float(title_scores[i, best]),
+                    float(abstract_scores[i, best]),
+                    float(coverage[i, best]),
+                )
+            candidates.append((paper, best, score, breakdown, _sentences(paper.summary)))
 
     # Encode sentences only for matches. Bound the temporary matrix on broad scans.
     for offset in range(0, len(candidates), 64):
         batch = candidates[offset : offset + 64]
-        texts = [s for _, _, _, parts in batch if len(parts) > 1 for s in parts]
+        texts = [s for *_, parts in batch if len(parts) > 1 for s in parts]
         sentence_vectors = iter(_encode(model, texts)) if texts else iter(())
-        for paper, best, score, sentences in batch:
+        for paper, best, score, breakdown, sentences in batch:
             if len(sentences) == 1:
                 excerpt = sentences[0]
             else:
                 similarities = [next(sentence_vectors) @ topic_vectors[best] for _ in sentences]
                 excerpt = sentences[int(np.argmax(similarities))]
-            yield Match(paper, score, topics[best], excerpt, _keywords(paper))
+            yield Match(paper, score, topics[best], excerpt, _keywords(paper), breakdown)
 
 
-def rank_papers(papers, topics, threshold, model=None) -> list[Match]:
+def rank_papers(papers, topics, threshold, model=None, *, hybrid=True) -> list[Match]:
     """Score each abstract against its strongest topic and quote its closest sentence.
 
-    Without a model, use the fraction of distinct topic words in the abstract.
+    With a model, combine title, abstract and keyword evidence by default.
+    Pass hybrid=False for abstract-only cosine similarity. Without a model,
+    use the fraction of distinct topic words in the abstract.
     """
     if not papers or not topics:
         return []
     if model is None:
         matches = _keyword_matches(papers, topics, threshold)
     else:
-        matches = _semantic_matches(papers, topics, threshold, model)
+        matches = _semantic_matches(papers, topics, threshold, model, hybrid)
     return sorted(matches, key=lambda m: (m.score, m.paper.published), reverse=True)
 
 
@@ -277,6 +348,8 @@ def generate_markdown_report(scan: Scan):
         f"**{scan.mode}** · Minimum score {scan.threshold:.2f} · "
         f"{len(scan.matches)} matches from {scan.paper_count} papers",
     ]
+    if scan.mode == "Hybrid":
+        lines.append(HYBRID_DESCRIPTION)
     for match in scan.matches:
         paper = match.paper
         lines.extend(
@@ -288,6 +361,8 @@ def generate_markdown_report(scan: Scan):
                 f"**Best match** · {markdown_text(match.topic)} · {match.score:.3f}",
             ]
         )
+        if match.breakdown:
+            lines.append(match.breakdown.describe())
         if match.keywords:
             lines.append("**Keywords** · " + markdown_text(", ".join(match.keywords)))
         lines.extend(

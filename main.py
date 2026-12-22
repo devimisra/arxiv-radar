@@ -8,6 +8,8 @@ import arxiv
 import streamlit as st
 
 from utils import (
+    DEFAULT_SCORES,
+    HYBRID_DESCRIPTION,
     Scan,
     fetch_arxiv_papers,
     generate_markdown_report,
@@ -46,13 +48,15 @@ def run_scan(category, topics, days, threshold, mode):
 
     if not papers:
         matches = []
-    elif mode == "Semantic":
+    elif mode in ("Hybrid", "Semantic"):
         try:
-            with st.spinner(f"Comparing {len(papers):,} abstracts with your topics…"):
-                matches = rank_papers(papers, topics, threshold, get_cached_model())
+            with st.spinner(f"Comparing {len(papers):,} papers with your topics…"):
+                matches = rank_papers(
+                    papers, topics, threshold, get_cached_model(), hybrid=mode == "Hybrid"
+                )
         except Exception as exc:
             # Model files or the local inference runtime can be unavailable.
-            logging.warning("Semantic search unavailable (%s)", type(exc).__name__)
+            logging.warning("%s search unavailable (%s)", mode, type(exc).__name__)
             mode = "Keyword fallback"
             matches = rank_papers(papers, topics, threshold)
     else:
@@ -69,6 +73,8 @@ def show_match(match, number):
             dates += f" · Updated {paper.updated:%d %b %Y}"
         st.caption(f"{dates} · [PDF]({paper.pdf_url})")
         st.markdown(f"**{match.score:.3f}** · Best match for **{markdown_text(match.topic)}**")
+        if match.breakdown:
+            st.caption(match.breakdown.describe())
         st.markdown("> " + markdown_text(match.excerpt))
         if match.keywords:
             st.caption("Keywords · " + markdown_text(" · ".join(match.keywords)))
@@ -153,20 +159,24 @@ with st.sidebar:
     )
     topics = parse_topics(interest_text)
     days = st.slider("Days back", 1, 14, 7, key="days_slider")
-    mode = st.radio("Search mode", ["Semantic", "Keyword"], horizontal=True)
+    mode = st.radio("Search mode", list(DEFAULT_SCORES), horizontal=True)
     threshold = st.slider(
         "Minimum score",
         0.0,
         1.0,
-        0.50,
+        DEFAULT_SCORES[mode],
         0.05,
-        key="score_slider",
+        key=f"score_slider_{mode}",
         help="Higher scores narrow the list. Each paper's strongest topic determines its score.",
     )
     if mode == "Keyword":
         st.caption("Matches words from your topics. No model download required.")
     else:
-        st.caption("Matches by meaning. The first scan may download the public MiniLM model.")
+        if mode == "Hybrid":
+            st.caption(HYBRID_DESCRIPTION)
+        else:
+            st.caption("Compares each topic with the abstract by meaning.")
+        st.caption("The first scan may download the public MiniLM model.")
     run = st.button("Start radar scan", type="primary", key="run_scan_btn", width="stretch")
     st.markdown("[Source code](https://github.com/devimisra/arxiv-radar)")
 
@@ -205,9 +215,12 @@ else:
 with st.expander("How matching works"):
     st.markdown(
         "We search by **first submission date** in UTC. arXiv metadata can be cached for up to an hour. "
-        "Each topic is compared separately with the abstract. The highest score wins.\n\n"
-        "**Semantic** compares the meaning of the text using cosine similarity with MiniLM "
-        "on the app server. **Keyword** counts how many distinct words from a topic appear in the "
+        "Each topic gets a separate score. The highest score determines the match.\n\n"
+        f"**Hybrid** · {HYBRID_DESCRIPTION}. MiniLM computes cosine similarities for the title "
+        "and abstract. Coverage averages the fraction of topic words found in each "
+        "field, allowing for hyphens and simple plurals and ignoring common connecting words.\n\n"
+        "**Semantic** uses only the abstract's cosine similarity to the topic. "
+        "**Keyword** counts how many distinct words from a topic appear in the "
         "abstract and divides by the number of words in that topic. It requires at least one match.\n\n"
         "The quoted passage is the sentence closest to the winning topic. It may describe "
         "background or methods. Keywords are drawn from the paper's title and abstract. "

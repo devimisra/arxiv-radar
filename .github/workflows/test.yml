@@ -19,5 +19,5 @@ jobs:
         run: python -m pip install -r requirements.txt pytest
       - name: Run offline pipeline and Streamlit tests
         run: python -m pytest -v -m "not model"
-      - name: Evaluate retrieval with the public model
-        run: python -m pytest -v -m model
+      - name: Compare semantic and hybrid retrieval with the public model
+        run: python -m pytest -v -m model -rP

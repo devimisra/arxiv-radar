@@ -1,0 +1,78 @@
+[
+  {
+    "category": "astro-ph.HE",
+    "papers": {
+      "kepler": ["Ejecta in Kepler's supernova remnant", "We map iron and nickel emission with X-ray spectroscopy. Their abundance ratios constrain the progenitor and the mass of shocked material."],
+      "shell": ["Shock acceleration at the rim of a young supernova remnant", "Narrow nonthermal filaments vary with time. We follow the expanding shell and constrain the magnetic field behind its blast wave."],
+      "ejecta": ["The expanding debris of a historical stellar explosion", "Radio images track the shock around a centuries-old supernova. We measure the remnant expansion rate and its interaction with surrounding gas."],
+      "explosion": ["Early spectroscopy of hydrogen rich supernovae", "Flash ionization during the first hours of core collapse reveals recent stellar mass loss. The light curve records the arrival of the shock at the stellar surface."],
+      "coincidence": ["Are core collapse supernovae associated with gravitational wave candidates?", "A supernova can leave a compact remnant. We estimate the odds of chance coincidences between the optical explosion and a merger signal."],
+      "grb": ["Gamma-ray bursts in a wide field optical survey", "We predict how many relativistic transients will be detected and derive selection biases in a sample of GRB afterglows."],
+      "prompt": ["Prompt spectra of short gamma ray bursts", "A joint instrument analysis probes the evolution of the peak energy. We test correlations with burst duration and fluence."],
+      "jet": ["Late light curves of relativistic jets", "We fit optical and X-ray afterglows from long GRBs. A change in the decay slope gives an estimate of the jet opening angle."],
+      "flare": ["Gamma-ray emission from a flaring protostar", "We search a young stellar object for high energy emission. The signal follows a long radio flare and shows no short bursts."],
+      "timing": ["Proper motions of binary pulsars from timing", "Pulse arrival times over a decade constrain transverse velocities and distances. We investigate the kinematics of the fastest systems."],
+      "spider": ["Spider pulsar kinematics in the Galactic disk", "We infer velocities from astrometry of eclipsing millisecond pulsars and compare their orbital motion with other binaries."],
+      "kick": ["Birth kicks of neutron stars", "Measuring how far pulsars travel from their birthplaces constrains the distribution of their initial speeds."],
+      "clock": ["A pulsar timing array search for gravitational waves", "We measure the correlations in arrival time residuals across the sky. A common red noise process is visible after fitting proper motions."],
+      "magnetar": ["Magnetic field decay in magnetars", "A model of thermal evolution links field strength to X-ray luminosity. We also discuss a sample of isolated neutron stars."],
+      "neutrinos": ["Neutrino emission from collapsing stellar cores", "A distant supernova provides a burst of neutrinos before the optical signal arrives. Flavor conversion alters the observed spectrum."],
+      "crab": ["Radio images of a supernova remnant and its central pulsar", "Deep observations reveal filaments in the nebula powered by the spinning neutron star. We also give a limit on the expansion of its outer shell."]
+    },
+    "queries": [
+      {"topics": ["supernova remnants"], "grades": {"kepler": 2, "shell": 2, "ejecta": 2, "crab": 1}},
+      {"topics": ["gamma ray bursts"], "grades": {"grb": 2, "prompt": 2, "jet": 1}},
+      {"topics": ["pulsar kinematics"], "grades": {"timing": 2, "spider": 2, "kick": 1}},
+      {"topics": ["gravitational wave searches"], "grades": {"clock": 2, "coincidence": 1}},
+      {"topics": ["relativistic jet afterglows", "gamma ray burst spectra"], "grades": {"jet": 2, "prompt": 2, "grb": 1}},
+      {"topics": ["shock waves in stellar debris"], "grades": {"ejecta": 2, "shell": 2, "kepler": 1, "crab": 1}}
+    ]
+  },
+  {
+    "category": "cs.LG",
+    "papers": {
+      "bits": ["Low bit model quantization for efficient inference", "Rounding weights to four bits substantially reduces the memory needed to run a decoder. We compare accuracy losses at different precisions."],
+      "activation": ["Post-training compression of transformer activations", "Activation quantization produces large errors in a small set of channels. Calibrating their range reduces the cost of serving a language model."],
+      "qlora": ["Adapter training on a frozen four bit backbone", "We train low rank updates while storing the pretrained weights in reduced precision. A double quantization step further reduces memory requirements."],
+      "codebook": ["Vector quantization for audio codecs", "Our model learns discrete speech symbols. We study the number of codebook entries needed to reconstruct a waveform."],
+      "preferences": ["Learning language policies from human feedback", "Human raters compare model responses. A learned reward and reinforcement learning improve alignment of a generative language model."],
+      "rlhf": ["RLHF for conversational assistants", "A policy is optimized against a reward model fitted to pairwise choices. Human evaluations measure the agreement of the resulting answers with user preferences."],
+      "direct": ["Direct optimization of preference pairs", "We train language models to follow human preferences without an explicit reward model. A comparison with RLHF reveals similar instruction following."],
+      "robot": ["Human feedback for robotic control", "Demonstrators correct the trajectory of a robot arm. Reinforcement learning uses their scores to adapt the control policy."],
+      "adapter": ["Parameter efficient fine-tuning with low-rank adapters", "We adapt a frozen transformer to many downstream tasks. Only two small trainable matrices per layer are required."],
+      "lora": ["How many parameters does LoRA need?", "We vary the rank of the update matrices during language model fine tuning. The smallest adapters retain most of the performance."],
+      "matrix": ["Low rank matrix recovery in imaging", "A measurement operator maps a large matrix into a small number of observations. We prove that the original image can be recovered from these measurements."],
+      "sparse": ["Serving sparse networks on mobile devices", "We remove entire channels to reduce inference latency. The remaining network uses full precision weights and requires no quantization."],
+      "prune": ["Pruning transformer layers for faster inference", "We measure latency after removing redundant attention blocks from language models. A short calibration step restores prediction accuracy."],
+      "speech": ["Alignment of speech and written language", "An acoustic model aligns words with timestamps. The approach uses a small amount of human annotation and generalizes to new speakers."]
+    },
+    "queries": [
+      {"topics": ["model quantization techniques"], "grades": {"bits": 2, "activation": 2, "qlora": 1}},
+      {"topics": ["LLM alignment and RLHF"], "grades": {"rlhf": 2, "preferences": 2, "direct": 1}},
+      {"topics": ["parameter efficient fine-tuning", "LoRA"], "grades": {"adapter": 2, "lora": 2, "qlora": 2}},
+      {"topics": ["speeding up inference by removing network components"], "grades": {"prune": 2, "sparse": 2}},
+      {"topics": ["reducing transformer memory use"], "grades": {"activation": 2, "bits": 2, "qlora": 2, "prune": 1}}
+    ]
+  },
+  {
+    "category": "astro-ph.EP",
+    "papers": {
+      "water": ["Water vapor in the atmosphere of a hot Jupiter", "When a giant planet crosses its star, light filters through its outer layers. We extract molecular abundances from the transmission spectrum."],
+      "clouds": ["Exoplanet atmospheric characterization with transmission spectra", "High clouds can mask the chemical signatures of gas in a planetary atmosphere. We recover the cloud pressure for three warm gas giants."],
+      "eclipse": ["Thermal emission of an irradiated gas giant", "We obtain dayside spectra during secondary eclipse. Molecular absorption constrains the composition and temperature of the exoplanet atmosphere."],
+      "radius": ["Discovery of a transiting planet around a cool dwarf", "Periodic dips in the light curve yield the orbital period and radius. We predict whether future atmospheric characterization will be possible."],
+      "starspots": ["Stellar contamination in transit light curves", "Dark spots on the stellar surface can bias photometric estimates of planet radii. We fit simultaneous observations in two bands."],
+      "weather": ["Weather on Jupiter from infrared images", "We map water vapor and clouds in the atmosphere of Jupiter. The observations reveal a disturbance in its equatorial region."],
+      "timing": ["Transit timing variations in a compact planetary system", "We measure the arrival times of planetary transits using space based photometry. A dynamical fit constrains the planetary masses."],
+      "velocity": ["Planetary masses from precision radial velocities", "Stellar reflex motion reveals a companion on a short orbit. A joint analysis with transit photometry constrains the mean density."],
+      "dust": ["Dust evolution in a young planetary disk", "Resolved continuum images reveal several rings. Grain growth and radial drift explain the spectral index across the disk."],
+      "transmission": ["Atmospheric transmission above a mountain observatory", "We measure the effects of water vapor in Earth's atmosphere on spectra of distant stars. The calibration is useful for exoplanet surveys."]
+    },
+    "queries": [
+      {"topics": ["exoplanet atmospheric characterization"], "grades": {"clouds": 2, "water": 2, "eclipse": 2}},
+      {"topics": ["exoplanet transit photometry"], "grades": {"radius": 2, "starspots": 2, "timing": 2, "velocity": 1}},
+      {"topics": ["measuring planet masses"], "grades": {"timing": 2, "velocity": 2}},
+      {"topics": ["hot Jupiter atmospheric chemistry"], "grades": {"water": 2, "eclipse": 2, "clouds": 1}}
+    ]
+  }
+]

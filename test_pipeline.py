@@ -94,7 +94,7 @@ def test_semantic_topics_encoded_once_and_excerpts_from_matches_only():
     model = Mock()
     model.encode.side_effect = lambda items, **kwargs: np.array([texts[t] for t in items])
     papers = [paper("First. Second."), paper("Single.", 2), paper("Noise. Unrelated.", 3)]
-    matches = rank_papers(papers, ("jets", "stars"), 0.8, model)
+    matches = rank_papers(papers, ("jets", "stars"), 0.8, model, hybrid=False)
     assert [(m.topic, m.excerpt) for m in matches] == [("jets", "Single."), ("stars", "Second.")]
     batches = [call.args[0] for call in model.encode.call_args_list]
     assert batches == [["jets", "stars"], [p.summary for p in papers], ["First.", "Second."]]
@@ -155,7 +155,7 @@ def test_retrieval_mrr_and_hit_rate():
     ]
     reciprocal_ranks = []
     for query, expected in zip(queries, papers):
-        matches = rank_papers(papers, (query,), 0, model)
+        matches = rank_papers(papers, (query,), 0, model, hybrid=False)
         rank = [m.paper for m in matches].index(expected) + 1
         assert rank <= 3
         reciprocal_ranks.append(1 / rank)
@@ -184,3 +184,55 @@ def test_model_loading_never_uses_saved_credentials(monkeypatch, tmp_path):
     constructor.assert_called_once_with(
         str(tmp_path), device="cpu", local_files_only=True, token=False
     )
+
+
+def test_hybrid_combines_fields_before_choosing_the_topic():
+    # The title favors "jets" but the abstract favors "stars". The two
+    # perfect scores belong to different topics and cannot be added together.
+    vectors = {
+        "jets": [1.0, 0.0],
+        "stars": [0.0, 1.0],
+        "Jet": [1.0, 0.0],
+        "Jet physics. Stars dominate.": [0.0, 1.0],
+        "Jet physics.": [1.0, 0.0],
+        "Stars dominate.": [0.0, 1.0],
+    }
+    model = Mock()
+    model.encode.side_effect = lambda items, **kwargs: np.array([vectors[t] for t in items])
+    record = Paper("one", "Jet", "Jet physics. Stars dominate.", NOW, NOW)
+    (match,) = rank_papers([record], ("jets", "stars"), 0.6, model)
+    assert match.topic == "jets"
+    assert match.score == pytest.approx(0.6)
+    assert match.excerpt == "Jet physics."
+    assert match.breakdown == utils.HybridScore(1.0, 0.0, 1.0)
+    assert [c.args[0] for c in model.encode.call_args_list] == [
+        ["jets", "stars"],
+        [record.summary],
+        [record.title],
+        ["Jet physics.", "Stars dominate."],
+    ]
+    assert not rank_papers([record], ("jets", "stars"), 0.61, model)
+
+
+def test_hybrid_can_find_paraphrases_and_boost_a_stronger_title():
+    model = Mock()
+    model.encode.side_effect = lambda items, **kwargs: np.array([[1.0, 0.0]] * len(items))
+    broad = Paper("a", "Energetic explosions", "An expanding shell of debris.", NOW, NOW)
+    direct = Paper("b", "A supernova remnant", broad.summary, NOW - timedelta(days=1), NOW)
+    matches = rank_papers([broad, direct], ("supernova remnants",), 0.45, model)
+    assert [m.paper for m in matches] == [direct, broad]
+    assert [m.score for m in matches] == pytest.approx([0.9, 0.8])
+    assert [m.breakdown.coverage for m in matches] == [0.5, 0.0]
+
+
+def test_hybrid_distinct_words_and_missing_title():
+    coverage = utils._word_coverage(
+        ["Gamma-ray burst"], ["Gamma rays and gamma rays."], ["the gamma ray bursts", "galaxy"]
+    )
+    np.testing.assert_allclose(coverage, [[(1 + 2 / 3) / 2, 0]])
+    model = Mock()
+    model.encode.side_effect = lambda items, **kwargs: np.array([[1.0, 0.0]] * len(items))
+    record = Paper("missing", "0", "We observe a pulsar.", NOW, NOW)
+    (match,) = rank_papers([record], ("pulsar",), 1.0, model)
+    assert match.score == 1
+    assert match.breakdown.coverage == 1
