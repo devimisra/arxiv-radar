@@ -1,33 +1,23 @@
-name: ArXiv Radar CI Evaluation
+name: arXiv Radar tests
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
 
 jobs:
-  evaluate-pipeline:
+  test:
     runs-on: ubuntu-latest
-
     steps:
-    - name: Checkout Repository
-      uses: actions/checkout@v4
-
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: "3.12"
-
-    - name: Install Dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install pytest
-        pip install -r requirements.txt
-
-    - name: Run Evaluation Suite
-      env:
-        # This pulls the token you just saved in GitHub Secrets
-        HF_TOKEN: ${{ secrets.HF_TOKEN }} 
-      run: |
-        pytest test_pipeline.py -v
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pytest
+      - name: Run offline pipeline and Streamlit tests
+        run: python -m pytest -v -m "not model"
+      - name: Evaluate retrieval with the public model
+        run: python -m pytest -v -m model

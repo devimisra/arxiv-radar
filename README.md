@@ -1,102 +1,71 @@
-<a href="https://github.com/devimisra/arxiv-radar/actions/workflows/test.yml"><img src="https://github.com/devimisra/arxiv-radar/actions/workflows/test.yml/badge.svg?branch=main" alt="CI/CD Pipeline"></a>
-<a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+"></a>
-<a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+# arXiv Radar
 
-# ArXiv Radar: A Serverless RAG Pipeline for Scientific Discovery
+[Open the Streamlit app](https://arxiv-radar.streamlit.app) · [Browse arXiv categories](https://arxiv.org/category_taxonomy) · [Test results](https://github.com/devimisra/arxiv-radar/actions/workflows/test.yml)
 
-[Live Demo](https://arxiv-radar.streamlit.app)
+Find recent arXiv papers by research topic. Each result shows the topic that matched best, a sentence quoted from the abstract, up to three keywords and links to the paper and PDF. You can download the complete ranked list as Markdown.
 
-**ArXiv Radar** is a domain-agnostic data pipeline designed to filter the daily noise of scientific publications. Moving beyond traditional keyword matching, this tool uses 384-dimensional vector embeddings to score ArXiv papers based on semantic relevance, and open-weights Large Language Models (LLMs) to generate strict, one-sentence technical insights for top-ranking papers.
+**No account, API key or paid inference service is required.** The app retrieves public metadata from arXiv. It scores papers on the machine running Streamlit. The search terms you enter are used there, and only the category and date range go into the arXiv query.
 
-## Key Features
-1. **Semantic Search:** 384-dimensional vector retrieval (in-memory, no heavy databases).
-2. **BYOK Architecture:** Distributes API loads to prevent rate-limiting bottlenecks.
-3. **CI/CD Monitored:** Automated testing for Retrieval Accuracy (MRR) and LLM hallucinations.
-4. **Fully Serverless:** Hosted on Streamlit Community Cloud.
+## Find papers
 
-<p align="center">
-  <img src="architecture.png" alt="ArXiv Radar Architecture" width="150">
-</p>
+1. Enter one category, such as `astro-ph.HE`, and one or more topics separated by commas or new lines. Try `supernova remnants, gamma-ray bursts`.
+2. Select a window of 1–14 days and a search mode. Start with a minimum score of 0.50 and lower it if you get too few matches.
+3. Select **Start radar scan**. Results are ordered by score, then by most recent submission. Open **Full abstract** to read the quote in context.
+4. **Download all matches** saves every page of results with the original settings and scan time. Changing the sidebar only affects the next scan.
 
-## How to Use ArXiv Radar
-1. **Provide a Token (BYOK):** Navigate to your Hugging Face account settings, generate a "Read" access token, and securely enter it in the app's sidebar. The application is stateless; your token is only used for the active session and is never stored.
-2. **Set Your Target Category:** Enter an ArXiv category code (e.g., `cs.LG` for Machine Learning, `astro-ph.CO` for Cosmology).
-3. **Define Research Interests:** Input highly specific technical phrases or methodologies. The system uses semantic search, so descriptive context works better than single-word keywords.
-4. **Select an AI Model:** Choose an open-weights model (e.g., Llama 3.1, Gemma 2, or Qwen) to generate the technical hooks.
-5. **Scan and Export:** Execute the scan to filter the latest papers. Review the results in the UI and download your curated daily reading list as a clean Markdown (`.md`) file.
+## How matching works
 
-## Using the Pipeline Programmatically
-ArXiv Radar is built with strict separation of concerns. You do not need to use the Streamlit interface to leverage the RAG pipeline. Because it relies on free-to-use open-weights models and serverless Hugging Face endpoints, you can easily integrate the core engine into your own data pipelines, cron jobs, or Airflow DAGs.
+| Mode | How the score is calculated | What it needs |
+| --- | --- | --- |
+| Semantic | Cosine similarity between the abstract and each topic, using normalized MiniLM vectors | A cached model or an anonymous first download |
+| Keyword | Fraction of distinct words from a topic that appear in the abstract, ignoring case and punctuation | No model or model download |
 
-Here is how to run the pipeline using the decoupled modules:
+The highest scoring topic determines whether a paper passes the threshold. In keyword mode at least one word must match. Scores from the two modes have different meanings. Neither is a probability.
+
+The app compares the winning topic with sentences from the abstract and quotes the closest one. It ranks individual terms and short phrases by frequency, giving extra weight to the title. A matching sentence may describe background or methods. Check the paper for the authors' conclusions.
+
+### Data and model availability
+
+- arXiv Radar pages through the [arXiv API](https://info.arxiv.org/help/api/user-manual.html) by first submission date and applies a rolling UTC cutoff. A revision of an older paper does not count as a new submission. Public metadata is cached for up to one hour. Fetching new records requires internet access.
+- The first semantic scan with papers may download a pinned revision of [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) into the local Hugging Face cache. The model runs on the CPU. Hosts with temporary storage may need to download it again after restarting. MiniLM considers the first 256 word pieces of long abstracts for ranking.
+- If the model cannot load or run, the app labels the scan **Keyword fallback** and keeps the selected threshold. Choose **Keyword** directly to skip all model access. There are no text generation requests or per-paper inference fees.
+
+## Run locally
+
+Use Python 3.10–3.12. From the repository directory, run the following in a virtual environment.
+
+```bash
+python -m pip install -r requirements.txt
+python -m streamlit run main.py
+```
+
+Open the local URL printed by Streamlit. The same entry point works on Streamlit Community Cloud. Leave the app secrets empty.
+
+## Use the pipeline from Python
 
 ```python
-from utils import load_embedding_model, get_relevance_score, generate_insights
-import os
+from datetime import datetime, timedelta, timezone
+from utils import fetch_arxiv_papers, load_embedding_model, rank_papers
 
-# 1. Initialize 
-hf_token = os.getenv("HF_TOKEN")
-embedding_model = load_embedding_model()
+now = datetime.now(timezone.utc)
+cutoff = now - timedelta(days=7)
+papers = fetch_arxiv_papers("astro-ph.HE", cutoff.date(), now.date())
+recent = [paper for paper in papers if cutoff <= paper.published <= now]
+topics = ("supernova remnants", "gamma-ray bursts")
 
-# 2. Score text against your specific technical interests
-paper_abstract = "..."
-interests = ["parameter-efficient fine-tuning", "model quantization"]
-score = get_relevance_score(paper_abstract, interests, embedding_model)
-
-# 3. Generate structured insights via Open-Weights LLMs (e.g., Llama 3.1)
-if score > 0.50:
-    insight = generate_insights(paper_abstract, hf_token, "meta-llama/Meta-Llama-3.1-8B-Instruct")
-    print(insight)
+# Omit the model argument for keyword search.
+matches = rank_papers(recent, topics, threshold=0.5, model=load_embedding_model())
+for match in matches[:5]:
+    print(match.paper.title, match.topic, round(match.score, 3))
+    print(match.excerpt, match.paper.url)
 ```
 
-## Formulating Your Research Topics
-Because this tool uses semantic vector embeddings rather than simple CTRL+F keyword matching, **context matters**. To get the best results, you should be highly specific in your research topics.
+## Tests
 
-* **Bad Example:** `Machine Learning, AI, Biology` 
-  *(Too broad. The model will return generic papers with low relevance scores).*
-* **Good Example:** `parameter-efficient fine-tuning for large language models, LoRA, QLoRA, quantization techniques` 
-  *(Highly specific. The embedding model will capture the mathematical meaning of these concepts and find papers discussing them, even if those exact words are not in the abstract).*
-
-## Architecture & Production Constraints
-This project was designed to demonstrate clean separation of concerns, cost-efficient deployment, and rigorous evaluation metrics.
-
-* **Multi-Tiered BYOK Architecture:** Implements a hybrid compute model. Users can rely on zero-configuration defaults or inject personal tokens to access massive 70B parameter models, shifting heavy inference loads back to individual quotas and preventing central API exhaustion.
-* **Infrastructure Resilience:** Utilizes aggressive exponential backoff, retry logic, and memory caching (`@st.cache_data`) to prevent `HTTP 429 (Too Many Requests)` blocks from the ArXiv API in shared-IP cloud environments.
-* **Decoupled for Orchestration:** The ingestion logic, vector math (NumPy), and presentation layer (`main.py`) are strictly separated. In an enterprise topology, the backend modules can be lifted out of the Streamlit loop and scheduled via workflow orchestrators like **Apache Airflow**.
-
-## Automated CI/CD Testing (`test_pipeline.py`)
-A parameterized `pytest` suite runs automatically via GitHub Actions on every code push, treating the RAG pipeline with standard software engineering rigor:
-
-* **Quantifying Retrieval Accuracy:** Evaluates the in-memory NumPy similarity search against an annotated "golden dataset." The pipeline benchmarks ranking performance using **Mean Reciprocal Rank (MRR)** and **Hit Rate@K**, alerting engineers to contextual drift if ground-truth papers fall below rank thresholds.
-* **LLM Constraint Adherence:** Verifies the generation phase strictly adheres to structural formatting (`TAGS:` and `HOOK:`) and one-sentence maximums without hallucinating conversational filler.
-## Technology Stack
-* **Frontend/Hosting:** Streamlit Community Cloud
-* **Embeddings:** `sentence-transformers` (`all-MiniLM-L6-v2`), `numpy`
-* **Generative AI:** Hugging Face Inference API (Llama 3.1, Gemma 2, Qwen)
-* **Data Ingestion:** ArXiv Python API
-* **CI/CD:** GitHub Actions, Pytest
-
-## Running Locally
-
-1. Clone the repository and navigate to the project directory:
 ```bash
-   git clone https://github.com/devimisra/arxiv-radar.git
-   cd arxiv-radar
+python -m pip install pytest
+python -m pytest -m "not model"  # Offline, including simulated arXiv and Streamlit scans
+python -m pytest               # Also evaluates the actual MiniLM model
 ```
-2. Install the required dependencies:
-```bash
-   pip install -r requirements.txt
-```
-3. Set up your local secrets by creating a `.streamlit/secrets.toml` file and adding your Hugging Face API key:
-```toml
-   HF_TOKEN = "your_hf_token_here"
-```
-4. Run the Streamlit application:
-```bash
-   streamlit run main.py
-```
-5. Run the evaluation suite (`test_pipeline.py`):
-```bash
-   export HF_TOKEN="your_hf_token_here"
-   pytest test_pipeline.py -v
-```
+
+The model test uses cached weights when available and otherwise downloads them anonymously. It checks the production ranking function against a small reference set using mean reciprocal rank and hit rate at three. The rest of the suite covers date filtering, keyword search, extraction, error handling, pagination and exports.

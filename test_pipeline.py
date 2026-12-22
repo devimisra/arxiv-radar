@@ -1,130 +1,186 @@
-import os
-import pytest
+"""Ranking and metadata tests. Only the model evaluation needs model weights."""
+
 from datetime import datetime, timedelta, timezone
-from utils import load_embedding_model, get_relevance_score, generate_insights, filter_papers
+from unittest.mock import Mock
 
-# Load the model once for all tests to save time
-@pytest.fixture(scope="module")
-def embedding_model():
-    print("\nLoading Embedding Model for Tests...")
-    return load_embedding_model()
+import arxiv
+import numpy as np
+import pytest
 
-# Retrieve the HF Token from the environment or secrets
-HF_TOKEN = os.environ.get("HF_TOKEN")
+import utils
+from utils import (
+    Paper,
+    Scan,
+    fetch_arxiv_papers,
+    generate_markdown_report,
+    parse_topics,
+    rank_papers,
+)
 
-# --- 1. EVALUATING THE RETRIEVER (EMBEDDINGS) ---
-def test_retrieval_mrr_and_hit_rate(embedding_model):
-    """
-    Evaluates the RAG retrieval layer using Mean Reciprocal Rank (MRR) and Hit Rate@K.
-    This simulates a search engine ranking to detect context drift over time.
-    """
-    # 1. A static 'baseline matrix' of papers to search against
-    mock_corpus = [
-        {"id": "1", "text": "We present a new method for 4-bit quantization using double quantization to reduce memory footprint..."},
-        {"id": "2", "text": "This paper explores reinforcement learning from human feedback (RLHF) to align language models..."},
-        {"id": "3", "text": "Our research maps the gaseous envelope of a hot Jupiter during transit to detect water vapor signatures..."},
-        {"id": "4", "text": "Analyzing the maximum a posteriori log-likelihood of spider pulsar kinematics in the Milky Way..."}
-    ]
-
-    # 2. The Golden Dataset: Queries mapped to their expected #1 paper
-    golden_dataset = [
-        {"query": "model quantization techniques", "expected_id": "1"},
-        {"query": "LLM alignment and RLHF", "expected_id": "2"},
-        {"query": "exoplanet atmospheric characterization", "expected_id": "3"}
-    ]
-
-    mrr_scores = []
-    hit_rate_k = 3
-
-    for data in golden_dataset:
-        scored_papers = []
-        
-        # Score every paper in the corpus against the query
-        for paper in mock_corpus:
-            score = get_relevance_score(paper["text"], [data["query"]], embedding_model)
-            scored_papers.append((paper["id"], score))
-            
-        # Sort papers by score descending (simulating the search ranking)
-        scored_papers.sort(key=lambda x: x[1], reverse=True)
-        
-        # Find the rank position of the expected ground-truth paper
-        rank = next((i + 1 for i, p in enumerate(scored_papers) if p[0] == data["expected_id"]), 0)
-        
-        # Evaluate Hit Rate@3
-        assert 0 < rank <= hit_rate_k, f"Hit Rate@{hit_rate_k} Failed! Expected paper {data['expected_id']} dropped to rank {rank}."
-        
-        # Calculate Reciprocal Rank
-        if rank > 0:
-            mrr_scores.append(1.0 / rank)
-        else:
-            mrr_scores.append(0.0)
-
-    # 3. Evaluate aggregate MRR
-    total_mrr = sum(mrr_scores) / len(mrr_scores)
-    assert total_mrr >= 0.60, f"Context drift detected! Total MRR dropped to {total_mrr:.2f}"
+NOW = datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc)
 
 
-# --- 2. EVALUATING THE GENERATOR (LLM) ---
-# List the models you want to evaluate
-MODELS_TO_TEST = [
-    "Qwen/Qwen2.5-7B-Instruct"
-]
-
-@pytest.mark.skipif(not HF_TOKEN, reason="No HF_TOKEN found in environment. Skipping LLM test.")
-@pytest.mark.parametrize("model_id", MODELS_TO_TEST)
-def test_llm_constraints(model_id):
-    """
-    Evaluates if different LLMs respect the strict system prompt formatting.
-    """
-    print(f"\nTesting LLM: {model_id}")
-    test_abstract = "We present QLoRA, an efficient finetuning approach that reduces memory usage enough to finetune a 65B parameter model on a single 48GB GPU while preserving full 16-bit finetuning task performance."
-    
-    # Generate the insight using the parameterized model
-    insight = generate_insights(test_abstract, HF_TOKEN, model_id)
-    
-    # 1. Test Length Constraint
-    sentences = [s for s in insight.split('.') if s.strip()]
-    assert len(sentences) <= 2, f"[{model_id}] Failed: Too wordy. Got {len(sentences)} sentences.\nOutput: {insight}"
-    
-    # 2. Test Structural Constraints
-    assert "TAGS:" in insight, f"[{model_id}] Failed: Missed 'TAGS:' formatting.\nOutput: {insight}"
-    assert "HOOK:" in insight, f"[{model_id}] Failed: Missed 'HOOK:' formatting.\nOutput: {insight}"
-    assert "|" in insight, f"[{model_id}] Failed: Missed '|' separator.\nOutput: {insight}"
-    
-    # 3. Test for Conversational Filler
-    lower_insight = insight.lower()
-    assert not lower_insight.startswith("here is"), f"[{model_id}] Failed: Included conversational filler."
-    assert not lower_insight.startswith("sure"), f"[{model_id}] Failed: Included conversational filler."
-
-# --- 3. EVALUATING THE FILTERING LOGIC ---
-def test_filter_papers(embedding_model):
-    """
-    Validates that papers are correctly filtered by both date and relevance threshold.
-    """
-    class MockPaper:
-        def __init__(self, updated, summary):
-            self.updated = updated
-            self.summary = summary
-
-    now = datetime.now(timezone.utc)
-    
-    mock_papers = [
-        # Paper 1: Highly relevant, published today
-        MockPaper(now, "A detailed study on parameter-efficient fine-tuning and LoRA techniques."),
-        # Paper 2: Highly relevant, but published 10 days ago
-        MockPaper(now - timedelta(days=10), "An old paper about LoRA and model quantization."),
-        # Paper 3: Irrelevant, published today
-        MockPaper(now, "A sociological study on ancient Roman aqueducts.")
-    ]
-
-    cutoff_date = now - timedelta(days=7)
-    user_interests = ["LoRA", "quantization"]
-    score_threshold = 0.40
-
-    filtered_results = filter_papers(
-        mock_papers, cutoff_date, user_interests, embedding_model, score_threshold
+def paper(text, number=1, age=0):
+    return Paper(
+        f"2603.{number:05}v2", "A study of pulsar timing", text, NOW - timedelta(days=age), NOW
     )
 
-    # Assertions
-    assert len(filtered_results) == 1, f"Expected 1 paper, got {len(filtered_results)}"
-    assert filtered_results[0]["score"] >= score_threshold, "Failed threshold check."
+
+def test_fetch_uses_submission_window_and_all_pages(monkeypatch):
+    def result(number, days):
+        return arxiv.Result(
+            entry_id=f"http://arxiv.org/abs/2603.{number:05}v2",
+            title="A  paper",
+            summary="A\nnew result.",
+            published=NOW - timedelta(days=days),
+            updated=NOW,
+        )
+
+    records = [result(n, 2) for n in range(260)]
+    records.extend([result(1, 2), result(999, 30)])
+    results = Mock(return_value=iter(records))
+    monkeypatch.setattr(utils._client, "results", results)
+    papers = fetch_arxiv_papers("cs.LG", (NOW - timedelta(days=7)).date(), NOW.date())
+    search = results.call_args.args[0]
+    assert search.query == "cat:cs.LG AND submittedDate:[202603030000 TO 202603102359]"
+    assert search.sort_by == arxiv.SortCriterion.SubmittedDate
+    assert search.max_results is None
+    assert len(papers) == 260
+    assert papers[-1].url == "https://arxiv.org/abs/2603.00259v2"
+    assert papers[-1].summary == "A new result."
+    assert papers[-1].published == NOW - timedelta(days=2)
+
+
+def test_topics_and_inputs():
+    assert parse_topics(" LoRA, ,lora\n  jet   breaks, , ") == ("LoRA", "jet breaks")
+    assert parse_topics(" , \n, ") == ()
+    for code in ("cs.LG", "astro-ph.HE", "quant-ph", "cond-mat.mtrl-sci"):
+        assert utils.valid_category(code)
+    with pytest.raises(ValueError):
+        fetch_arxiv_papers("cs.LG OR all:everything", NOW.date(), NOW.date())
+
+
+def test_keyword_ranking_excerpts_threshold_and_tie_breaks():
+    papers = [
+        paper("A gamma-ray flare.", 1),
+        paper("Here is a pulsar. Gamma-ray bursts recur at 2.5 GHz.", 2, 1),
+        paper("A gamma ray burst.", 3, 2),
+        paper("The star is young. We detect gamma ray bursts.", 4),
+        paper("Ancient pottery.", 5),
+    ]
+    topics = ("pulsar timing", "gamma ray bursts")
+    matches = rank_papers(papers, topics, 0.5)
+    assert [m.paper for m in matches] == [papers[3], papers[1], papers[0], papers[2]]
+    assert matches[1].topic == topics[1]
+    assert matches[1].excerpt == "Gamma-ray bursts recur at 2.5 GHz."
+    assert matches[1].score == 1
+    assert matches[2].score == pytest.approx(2 / 3)
+    assert len(rank_papers(papers, topics, 0.75)) == 2
+    assert rank_papers([papers[-1]], topics, 0.0) == []
+    assert rank_papers([], topics, 0.5) == []
+    assert rank_papers(papers, (), 0.5) == []
+
+
+def test_semantic_topics_encoded_once_and_excerpts_from_matches_only():
+    texts = {
+        "jets": [1.0, 0.0],
+        "stars": [0.0, 1.0],
+        "First. Second.": [0.6, 0.8],
+        "First.": [1.0, 0.0],
+        "Second.": [0.0, 1.0],
+        "Single.": [1.0, 0.0],
+        "Noise. Unrelated.": [0.0, 0.0],
+    }
+    model = Mock()
+    model.encode.side_effect = lambda items, **kwargs: np.array([texts[t] for t in items])
+    papers = [paper("First. Second."), paper("Single.", 2), paper("Noise. Unrelated.", 3)]
+    matches = rank_papers(papers, ("jets", "stars"), 0.8, model)
+    assert [(m.topic, m.excerpt) for m in matches] == [("jets", "Single."), ("stars", "Second.")]
+    batches = [call.args[0] for call in model.encode.call_args_list]
+    assert batches == [["jets", "stars"], [p.summary for p in papers], ["First.", "Second."]]
+    assert all(call.kwargs["normalize_embeddings"] for call in model.encode.call_args_list)
+
+
+def test_excerpts_preserve_scientific_abbreviations_and_keywords():
+    abstract = "See Fig. 2 for the fit. Pulsar timing reveals a delay of 1.5 ms."
+    (match,) = rank_papers([paper(abstract)], ("pulsar timing",), 1.0)
+    assert match.excerpt == "Pulsar timing reveals a delay of 1.5 ms."
+    assert match.excerpt in abstract
+    assert "pulsar timing" in [s.casefold() for s in match.keywords]
+    assert 1 <= len(match.keywords) <= 3
+    assert utils._sentences(abstract)[0] == "See Fig. 2 for the fit."
+
+
+def test_report_preserves_scan_time_and_actual_submission_date():
+    topics = ("pulsar", "black holes")
+    matches = rank_papers([paper("Stars rotate. We study a pulsar.", age=2)], topics, 0.5)
+    report = generate_markdown_report(
+        Scan("astro-ph.HE", topics, 7, 0.5, NOW, "Keyword", 1, matches)
+    )
+    assert "2026-03-10 12:00 UTC" in report
+    assert "**Submitted** 2026-03-08" in report
+    assert "**Updated** 2026-03-10" in report
+    assert "> We study a pulsar." in report
+    assert "https://arxiv.org/abs/2603.00001v2" in report
+    assert "pulsar, black holes" in report
+    assert "Keyword" in report
+
+
+@pytest.mark.model
+def test_retrieval_mrr_and_hit_rate():
+    model = utils.load_embedding_model()
+    papers = [
+        paper(
+            "We present a new method for 4-bit quantization using double quantization to reduce memory footprint.",
+            1,
+        ),
+        paper(
+            "This paper explores reinforcement learning from human feedback (RLHF) to align language models.",
+            2,
+        ),
+        paper(
+            "Our research maps the gaseous envelope of a hot Jupiter during transit to detect water vapor signatures.",
+            3,
+        ),
+        paper(
+            "Analyzing the maximum a posteriori log-likelihood of spider pulsar kinematics in the Milky Way.",
+            4,
+        ),
+    ]
+    queries = [
+        "model quantization techniques",
+        "LLM alignment and RLHF",
+        "exoplanet atmospheric characterization",
+        "pulsar kinematics",
+    ]
+    reciprocal_ranks = []
+    for query, expected in zip(queries, papers):
+        matches = rank_papers(papers, (query,), 0, model)
+        rank = [m.paper for m in matches].index(expected) + 1
+        assert rank <= 3
+        reciprocal_ranks.append(1 / rank)
+    assert np.mean(reciprocal_ranks) >= 0.60
+
+    recent = paper("We present observations. JWST detected a supernova in late-time spectroscopy.")
+    (match,) = rank_papers([recent], ("supernova detection with JWST",), 0.3, model)
+    assert match.excerpt == "JWST detected a supernova in late-time spectroscopy."
+
+
+def test_model_loading_never_uses_saved_credentials(monkeypatch, tmp_path):
+    import sys
+    from types import SimpleNamespace
+
+    download = Mock(side_effect=lambda repo, name, **kwargs: str(tmp_path / name))
+    constructor = Mock()
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(hf_hub_download=download))
+    monkeypatch.setitem(
+        sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=constructor)
+    )
+    utils.load_embedding_model()
+    assert download.call_count == len(utils.MODEL_FILES)
+    for call in download.call_args_list:
+        assert call.kwargs["token"] is False
+        assert call.kwargs["revision"] == utils.MODEL_REVISION
+    constructor.assert_called_once_with(
+        str(tmp_path), device="cpu", local_files_only=True, token=False
+    )

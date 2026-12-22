@@ -1,8 +1,7 @@
-streamlit==1.38.0
-arxiv
-numpy
-pytest
-langchain-huggingface
-huggingface-hub
-sentence-transformers
-openai>=1.0.0
+streamlit==1.55.0
+arxiv==2.2.0
+numpy>=1.26,<3
+scikit-learn>=1.3,<2
+sentence-transformers==4.1.0
+transformers>=4.41,<5
+huggingface-hub>=0.34,<1

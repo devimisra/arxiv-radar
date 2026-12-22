@@ -1,254 +1,215 @@
-import streamlit as st
+"""Streamlit interface for arXiv Radar."""
+
 from datetime import datetime, timedelta, timezone
+import logging
+from math import ceil
+
+import arxiv
+import streamlit as st
+
 from utils import (
-    load_embedding_model, 
-    get_relevance_score, 
-    generate_insights, 
-    generate_markdown_report,
+    Scan,
     fetch_arxiv_papers,
-    filter_papers
+    generate_markdown_report,
+    load_embedding_model,
+    markdown_text,
+    parse_topics,
+    rank_papers,
+    valid_category,
 )
 
-# --- 1. PAGE SETUP ---
-st.set_page_config(page_title="ArXiv Radar", layout="wide")
+PAGE_SIZE = 10
 
-# --- 2. CACHING ---
-@st.cache_resource
+st.set_page_config(page_title="arXiv Radar", layout="wide")
+
+
+@st.cache_resource(show_spinner=False)
 def get_cached_model():
     return load_embedding_model()
 
-# Correctly assign the cached model
-embedding_model = get_cached_model()
 
-@st.cache_data(ttl=3600) # Cache the raw ArXiv results for 1 hour to prevent 429 errors
-def cached_fetch(category, max_results=100):
-    """Wraps the decoupled fetcher to maintain Streamlit UI caching."""
-    return fetch_arxiv_papers(category, max_results)
+@st.cache_data(ttl=3600, max_entries=16, show_spinner=False)
+def cached_fetch(category, start, end):
+    return fetch_arxiv_papers(category, start, end)
 
-# --- 3. MAIN INTERFACE ---
-st.title("ArXiv Research Radar")
-st.markdown("""
-Welcome to **ArXiv Radar**, your automated research assistant. This tool scans ArXiv for the latest papers, filters them based on the semantic meaning of your interests, and uses AI to extract technical insights.
 
-**System Reliability:**
-To ensure high-signal outputs, this architecture is continuously evaluated via an automated CI/CD pipeline. Using a baseline "golden dataset," the vector retrieval layer is monitored for context drift using **Mean Reciprocal Rank (MRR)** and **Hit Rate@K** metrics. Furthermore, the generative phase is verified to achieve 100% adherence to strict formatting constraints (maximum one-sentence hooks) and zero hallucination of conversational filler. Advanced models (Llama 3.1, Gemma 2) inherit this strict architecture and are seamlessly supported via the BYOK interface.
-""")
+def run_scan(category, topics, days, threshold, mode):
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
+    with st.spinner(f"Fetching recent submissions in {category}…"):
+        # Cache public metadata by calendar date, then apply the exact rolling window.
+        papers = [
+            p
+            for p in cached_fetch(category, cutoff.date(), now.date())
+            if cutoff <= p.published <= now
+        ]
 
-with st.expander("How to use this tool"):
-    st.markdown("""
-    1. **Bring Your Own Key (BYOK):** Enter your Hugging Face Token in the sidebar. Your token is never stored or saved by this application.
-        * **No Token?** Leave it blank to use the shared demo token (open models only, e.g., Qwen 2.5).
-        * **Want Gated Models (e.g., Llama 3.1, Gemma 2)?** 1. Visit the model's page on Hugging Face and click **"Acknowledge License"**.
-            2. Go to your HF Profile Settings > Access Tokens and generate a **"Read"** token.
-            3. Paste that token into the sidebar.
-
-    2. **Set Your Filters & Topics:** Define your ArXiv category and input your specific research interests. Adjust the **Min Relevance Score** to fine-tune your results. Be careful: set it too high and you might filter out everything; set it too low and the results will lose their specific focus.
-        * **Crucial Tip for Topics:** Because this tool uses semantic vector embeddings, you should be as specific as possible. Do not just type "AI" or "Biology". 
-        * **Good Example:** "parameter-efficient fine-tuning, LoRA, QLoRA, model quantization"
-        * **Good Example:** "exoplanet transit photometry, atmospheric characterization of hot jupiters"
-        * The embedding model will capture the mathematical meaning of these phrases and find highly relevant papers even if those exact words are missing from the abstract.
-
-    3. **Choose Your AI:** Select a standard open-weights model or enter a custom Hugging Face Model ID for the summarization step.
-
-    4. **Scan:** Run a live scan and download the filtered results as a Markdown report for your notes.
-    """)
-
-with st.expander("ArXiv Category Cheat Sheet"):
-    st.markdown("""
-    **Computer Science (cs)**
-    * cs.AI: Artificial Intelligence
-    * cs.LG: Machine Learning
-    * cs.CV: Computer Vision
-    * cs.CL: Computation & Language (NLP/LLMs)
-    * cs.CR: Cryptography & Security
-    
-    **Physics & Astrophysics (astro-ph, quant-ph, etc.)**
-    * astro-ph.HE: High Energy Astrophysical Phenomena
-    * astro-ph.CO: Cosmology & Nongalactic Astrophysics
-    * quant-ph: Quantum Physics
-    * cond-mat.mtrl-sci: Materials Science
-    
-    **Mathematics (math)**
-    * math.PR: Probability
-    * math.ST: Statistics Theory
-    * math.CO: Combinatorics
-    
-    **Quantitative Biology (q-bio)**
-    * q-bio.NC: Neurons and Cognition
-    * q-bio.GN: Genomics
-    
-    **Finance & Economics (q-fin, econ)**
-    * q-fin.ST: Statistical Finance
-    * econ.EM: Econometrics
-
-    *Need a highly specific field? Find all codes on the Official ArXiv Taxonomy page.*
-    """)
-
-with st.expander("How Relevance Scoring Works (The Math)"):
-    st.markdown("""
-    To move beyond the limitations of simple keyword matching, ArXiv Radar utilizes **Semantic Search** driven by high-dimensional vector math.
-
-    **1. Vector Embeddings (The Mapping Phase)**
-    We use a transformer model (`all-MiniLM-L6-v2`) to convert both your research interests and the ArXiv abstracts into **embeddings**. Think of an embedding as a coordinate in a 384-dimensional space. Words or sentences with similar meanings are placed physically close to each other.
-
-    **2. Cosine Similarity (The Radar Math)**
-    To determine relevance, we measure the mathematical angle between your "Interest Vector" and the "Abstract Vector" using **Cosine Similarity**. 
-    """)
-    
-    st.markdown("$$ \\text{similarity} = \\cos(\\theta) = \\frac{\\mathbf{A} \\cdot \\mathbf{B}}{\\|\\mathbf{A}\\| \\|\\mathbf{B}\\|} $$")
-    
-    st.markdown("""
-    * **$\\mathbf{A} \\cdot \\mathbf{B}$** is the dot product of the vectors.
-    * **$\\|\\mathbf{A}\\| \\|\\mathbf{B}\\|$** represents the product of their magnitudes.
-
-    **3. Why this is superior to Keyword Search:**
-    * **Synonym Awareness:** If you search for "Large Language Models," the radar will still catch a paper titled "Scaling Transformer-based Architectures."
-    * **Contextual Understanding:** The Radar evaluates your interests as a multi-pronged probe. It calculates a similarity score for *every* topic you provide and surfaces the paper based on its strongest match.
-    """)
-
-# --- 4. SIDEBAR ---
-with st.sidebar:
-    st.markdown("[View Source Code on GitHub](https://github.com/devimisra/arxiv-radar.git)")
-    st.header("Search & Security Settings")
-    
-    backend_token = st.secrets.get("HF_TOKEN", "")
-    # user_token = st.text_input(
-    #     "Hugging Face Token", 
-    #     type="password", 
-    #     help="Get one at huggingface.co/settings/tokens",
-    #     key="hf_token_input"
-    # )
-    
-    # active_token = user_token if user_token else backend_token
-    
-    # if not active_token:
-    #     st.error("Token required for AI insights.")
-    # elif user_token:
-    #     st.success("Custom AI Engine Authenticated")
-    # else:
-    #     st.warning("Using shared Demo Token. You may experience rate limits. For heavy use, please enter your own token or clone the repository.")
-
-    user_token = st.text_input(
-        "Groq API Key", 
-        type="password", 
-        help="Get a free key at console.groq.com",
-        key="groq_key_input"
-    )
-    
-    active_token = user_token if user_token else backend_token
-    
-    if not active_token:
-        st.error("Token required for AI insights.")
-    elif user_token:
-        st.success("Custom AI Engine Authenticated")
-
-    # Update to Groq's supported models
-    model_options = [
-        "llama-3.1-8b-instant", 
-        "gemma2-9b-it",
-        "mixtral-8x7b-32768"
-    ]
-    
-    model_selection = st.selectbox("AI Summary Model", model_options, index=0, key="model_select_box")
-    
-    if model_selection == "Custom (Enter Model ID)":
-        model_choice = st.text_input("Enter Model ID", placeholder="e.g. meta-llama/Llama-3.1-70B-Instruct", key="custom_model_input")
-    else:
-        model_choice = model_selection
-
-    category = st.text_input("ArXiv Category", value="astro-ph.HE", key="arxiv_cat_input")
-    interest_text = st.text_area("Research Interests (Use specific technical phrases)", value="supernova, supernova remnants, gamma ray bursts", key="interests_input")
-    user_interests = [i.strip() for i in interest_text.split(",") if i.strip()]
-    days_val = st.slider("Days Back", 1, 14, 7, key="days_slider")
-    score_threshold = st.slider("Min Relevance Score", 0.0, 1.0, 0.50, 0.05, key="score_slider")
-    
-    run_btn = st.button("Start Radar Scan", type="primary", key="run_scan_btn", use_container_width=True)
-
-# --- 5. MAIN EXECUTION ---
-# Initialize session state to hold our results so they survive button clicks (like downloading)
-if "scan_complete" not in st.session_state:
-    st.session_state.scan_complete = False
-if "filtered_papers" not in st.session_state:
-    st.session_state.filtered_papers = []
-
-if run_btn:
-    if not active_token:
-        st.error("Please provide a Hugging Face Token.")
-    elif model_selection == "Custom (Enter Model ID)" and not model_choice:
-        st.error("Please enter a Model ID.")
-    elif not user_interests:
-        st.error("Please enter at least one research interest.")
-    else:
-        # Reset state for a new scan
-        st.session_state.filtered_papers = []
-        st.session_state.scan_complete = False
-        
-        cutoff = datetime.now(timezone.utc) - timedelta(days=days_val)
-        
+    if not papers:
+        matches = []
+    elif mode == "Semantic":
         try:
-            # Use st.status for the "Illusion of Labor" - showing granular enterprise loading states
-            with st.status("Initializing ArXiv Radar...", expanded=True) as status:
-                
-                status.update(label=f"Fetching {category} abstracts from ArXiv...", state="running")
-                results = cached_fetch(category, max_results=100)
-                
-                if not results:
-                    status.update(label="No papers found.", state="error")
-                    st.warning("No papers found in the specified timeframe.")
-                else:
-                    status.update(label=f"Computing in-memory vector embeddings for {len(results)} papers...", state="running")
-                    
-                    # Pre-filter papers using the decoupled embedding logic BEFORE calling the LLM
-                    top_candidates = filter_papers(results, cutoff, user_interests, embedding_model, score_threshold)
-                    
-                    if not top_candidates:
-                        status.update(label="Filtering complete.", state="complete")
-                        st.warning("No matches found meeting your relevance threshold. Try lowering the minimum score.")
-                    else:
-                        status.update(label=f"Synthesizing insights via {model_choice.split('/')[-1]}...", state="running")
-                        
-                        # Generate insights only for the filtered papers
-                        for item in top_candidates:
-                            paper = item["paper_obj"]
-                            summary = generate_insights(paper.summary, active_token, model_choice)
-                            
-                            st.session_state.filtered_papers.append({
-                                "title": paper.title,
-                                "url": paper.pdf_url,
-                                "published": item["pub_date"],
-                                "summary": paper.summary.replace('\n', ' '),
-                                "score": item["score"],
-                                "ai_insight": summary
-                            })
-                            
-                        status.update(label="Radar scan complete!", state="complete", expanded=False)
-                        st.session_state.scan_complete = True
+            with st.spinner(f"Comparing {len(papers):,} abstracts with your topics…"):
+                matches = rank_papers(papers, topics, threshold, get_cached_model())
+        except Exception as exc:
+            # Model files or the local inference runtime can be unavailable.
+            logging.warning("Semantic search unavailable (%s)", type(exc).__name__)
+            mode = "Keyword fallback"
+            matches = rank_papers(papers, topics, threshold)
+    else:
+        matches = rank_papers(papers, topics, threshold)
+    return Scan(category, topics, days, threshold, now, mode, len(papers), matches)
 
-        except Exception as e:
-            # Graceful Rate Limit Handling
-            error_msg = str(e).lower()
-            if "429" in error_msg or "too many requests" in error_msg or "http" in error_msg:
-                st.warning("ArXiv servers are currently experiencing high traffic (HTTP 429). Caching is active, but new fetches are temporarily delayed. Please wait a few minutes and try again.")
-            else:
-                st.error(f"Pipeline Error: {e}")
 
-# --- 6. RENDER RESULTS ---
-# By rendering outside the 'if run_btn' block using session state, the UI survives the download button click.
-if st.session_state.scan_complete and st.session_state.filtered_papers:
-    st.success(f"Found {len(st.session_state.filtered_papers)} highly relevant papers.")
-    
-    for paper_data in st.session_state.filtered_papers:
-        with st.expander(f"({paper_data['score']:.2f}) {paper_data['title']}", expanded=True):
-            st.write(f"**Published:** {paper_data['published']}")
-            st.write(f"**AI Insights:** {paper_data['ai_insight']}")
-            st.link_button("Read Paper", paper_data['url'])
-            
-    # Markdown Export
-    md_report = generate_markdown_report(st.session_state.filtered_papers, category, model_choice.split('/')[-1])
+def show_match(match, number):
+    paper = match.paper
+    with st.container(border=True):
+        st.markdown(f"#### {number}. [{markdown_text(paper.title)}]({paper.url})")
+        dates = f"Submitted {paper.published:%d %b %Y}"
+        if paper.updated.date() != paper.published.date():
+            dates += f" · Updated {paper.updated:%d %b %Y}"
+        st.caption(f"{dates} · [PDF]({paper.pdf_url})")
+        st.markdown(f"**{match.score:.3f}** · Best match for **{markdown_text(match.topic)}**")
+        st.markdown("> " + markdown_text(match.excerpt))
+        if match.keywords:
+            st.caption("Keywords · " + markdown_text(" · ".join(match.keywords)))
+        with st.expander("Full abstract"):
+            st.markdown(markdown_text(paper.summary))
+
+
+def show_scan(scan):
+    count = len(scan.matches)
+    st.subheader(f"{count:,} {'match' if count == 1 else 'matches'} in {scan.category}")
+    st.caption(
+        f"{scan.paper_count:,} submissions · {scan.days}d · {scan.mode} · "
+        f"Minimum score {scan.threshold:.2f} · Scanned {scan.scanned_at:%d %b %Y at %H:%M UTC}"
+    )
+    st.markdown("**Topics** · " + markdown_text(", ".join(scan.topics)))
+    if scan.mode == "Keyword fallback":
+        st.warning(
+            "The local model was unavailable. This scan used keyword coverage. "
+            "Scores show the fraction of words from your best matching topic found in the abstract."
+        )
+    if not scan.paper_count:
+        st.info("No new submissions found. Check the category code or try a longer date range.")
+        return
+    if not count:
+        st.info(
+            "No abstracts matched at this score. Try lowering the minimum or changing the topics."
+        )
+        return
+
     st.download_button(
-        label="Download Full Report (Markdown)",
-        data=md_report,
-        file_name=f"ArXiv_Radar_{category}_{datetime.now().strftime('%Y%m%d')}.md",
+        "Download all matches (.md)",
+        data=generate_markdown_report(scan),
+        file_name=f"ArXiv_Radar_{scan.category}_{scan.scanned_at:%Y%m%d}.md",
         mime="text/markdown",
-        use_container_width=True
+    )
+
+    page = 1
+    if count > PAGE_SIZE:
+        pages = ceil(count / PAGE_SIZE)
+        page = st.selectbox(
+            "Results page",
+            range(1, pages + 1),
+            key="results_page",
+            format_func=lambda n: f"{n} of {pages}",
+        )
+    start = (page - 1) * PAGE_SIZE
+    for number, match in enumerate(scan.matches[start : start + PAGE_SIZE], start + 1):
+        show_match(match, number)
+
+
+def show_guide():
+    st.subheader("Find papers in your field")
+    st.write(
+        "Choose a category and enter a few specific topics in the sidebar. "
+        "Start a scan to see the closest matches first, with a sentence from each abstract "
+        "and a link to the paper."
+    )
+    st.markdown(
+        "| Category | Example topics |\n"
+        "|---|---|\n"
+        "| **astro-ph.HE** · High energy astrophysics | supernova remnants, gamma-ray bursts |\n"
+        "| **astro-ph.CO** · Cosmology | galaxy clusters, weak gravitational lensing |\n"
+        "| **cs.LG** · Machine learning | low-rank adaptation, model quantization |\n"
+        "| **cs.CL** · Language processing | machine translation, multilingual retrieval |\n"
+        "| **quant-ph** · Quantum physics | single-photon sources, optical cavities |\n"
+        "| **q-bio.NC** · Neurons and cognition | visual perception, neural decoding |"
+    )
+    st.markdown("[Browse all arXiv categories](https://arxiv.org/category_taxonomy)")
+
+
+with st.sidebar:
+    st.header("Search papers")
+    category = st.text_input(
+        "arXiv category", "astro-ph.HE", max_chars=32, key="arxiv_cat_input"
+    ).strip()
+    interest_text = st.text_area(
+        "Research interests",
+        "supernova, supernova remnants, gamma ray bursts",
+        key="interests_input",
+        max_chars=1000,
+        help="Separate topics with commas or new lines.",
+    )
+    topics = parse_topics(interest_text)
+    days = st.slider("Days back", 1, 14, 7, key="days_slider")
+    mode = st.radio("Search mode", ["Semantic", "Keyword"], horizontal=True)
+    threshold = st.slider(
+        "Minimum score",
+        0.0,
+        1.0,
+        0.50,
+        0.05,
+        key="score_slider",
+        help="Higher scores narrow the list. Each paper's strongest topic determines its score.",
+    )
+    if mode == "Keyword":
+        st.caption("Matches words from your topics. No model download required.")
+    else:
+        st.caption("Matches by meaning. The first scan may download the public MiniLM model.")
+    run = st.button("Start radar scan", type="primary", key="run_scan_btn", width="stretch")
+    st.markdown("[Source code](https://github.com/devimisra/arxiv-radar)")
+
+
+st.title("arXiv Radar")
+st.write(
+    "Discover recent papers and see which passages match your interests. Free to use, no API key required."
+)
+
+if run:
+    st.session_state.pop("scan", None)
+    st.session_state.pop("results_page", None)
+    if not valid_category(category):
+        st.error("Enter one arXiv category code, such as astro-ph.HE or cs.LG.")
+    elif not topics:
+        st.error("Enter at least one research interest.")
+    else:
+        try:
+            st.session_state.scan = run_scan(category, topics, days, threshold, mode)
+        except arxiv.HTTPError as error:
+            if error.status == 429:
+                st.warning("arXiv is limiting requests. Please try again in a few minutes.")
+            else:
+                st.error(
+                    f"arXiv returned HTTP {error.status}. Check the category or try again later."
+                )
+        except Exception:
+            logging.exception("Scan failed")
+            st.error("The scan could not finish. Please try again later.")
+
+if "scan" in st.session_state:
+    show_scan(st.session_state.scan)
+else:
+    show_guide()
+
+with st.expander("How matching works"):
+    st.markdown(
+        "We search by **first submission date** in UTC. arXiv metadata can be cached for up to an hour. "
+        "Each topic is compared separately with the abstract. The highest score wins.\n\n"
+        "**Semantic** compares the meaning of the text using cosine similarity with MiniLM "
+        "on the app server. **Keyword** counts how many distinct words from a topic appear in the "
+        "abstract and divides by the number of words in that topic. It requires at least one match.\n\n"
+        "The quoted passage is the sentence closest to the winning topic. It may describe "
+        "background or methods. Keywords are drawn from the paper's title and abstract. "
+        "Open the paper to check its conclusions."
     )
