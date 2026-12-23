@@ -236,3 +236,72 @@ def test_hybrid_distinct_words_and_missing_title():
     (match,) = rank_papers([record], ("pulsar",), 1.0, model)
     assert match.score == 1
     assert match.breakdown.coverage == 1
+
+
+def test_comparison_ranks_before_excluding_and_reuses_embeddings():
+    # The strongest abstract also matches Hybrid. The next ten tie on
+    # Semantic score, so only the newest nine fit on the first page.
+    records = [Paper("both", "Bright", "Strong.", NOW, NOW)]
+    records += [paper("Weak. More.", i, i) for i in range(10, 0, -1)]
+    records.append(paper("Below.", 11))
+    vectors = {
+        "jets": [1.0, 0.0],
+        "stars": [0.0, 1.0],
+        "Strong.": [1.0, 0.0],
+        "Bright": [1.0, 0.0],
+        "Weak. More.": [0.5, 0.0],
+        "A study of pulsar timing": [0.0, 1.0],
+        "Below.": [0.499, 0.0],
+    }
+    model = Mock()
+    model.encode.side_effect = lambda items, **kwargs: np.array([vectors[t] for t in items])
+    topics = ("jets", "stars")
+    matches, check = utils.rank_with_comparison(records, topics, 0.65, model)
+    assert [m.paper for m in matches] == records[:1]
+    assert check.mode == "Semantic" and check.threshold == 0.5
+    assert [m.rank for m in check.missed] == list(range(2, 11))
+    assert [m.paper for m in check.missed] == list(reversed(records[2:11]))
+    first = check.missed[0]
+    assert (first.topic, first.score) == ("jets", 0.5)
+    assert (first.primary_topic, first.primary_score) == ("stars", 0.4)
+    assert [c.args[0] for c in model.encode.call_args_list] == [
+        list(topics),
+        [p.summary for p in records],
+        [p.title for p in records],
+    ]
+    assert matches == rank_papers(records, topics, 0.65, model)
+
+
+def test_semantic_comparison_can_surface_a_title_match_and_survive_failure():
+    records = [paper("A delay.")]
+    model = Mock()
+    model.encode.side_effect = [np.array([[1.0]]), np.array([[0.0]]), np.array([[1.0]])]
+    matches, check = utils.rank_with_comparison(records, ("pulsar",), 0.5, model, hybrid=False)
+    assert matches == []
+    assert check.mode == "Hybrid" and check.threshold == 0.45
+    assert check.missed[0].score == pytest.approx(0.5)
+    assert check.missed[0].primary_score == 0
+
+    model.encode.side_effect = [np.array([[1.0]]), np.array([[1.0], [0.0]]), OSError()]
+    records.append(paper("Noise.", 2))
+    matches, check = utils.rank_with_comparison(records, ("pulsar",), 0.5, model, hybrid=False)
+    assert [m.paper for m in matches] == records[:1]
+    assert check is None
+
+
+def test_keyword_comparison_checks_all_pages_and_preserves_zero_hit_rule():
+    records = [
+        Paper(str(i), "Stars", "A pulsar.", NOW - timedelta(hours=i), NOW) for i in range(12)
+    ]
+    records.extend(
+        [
+            Paper("late", "Pulsar", "A pulsar.", NOW - timedelta(days=1), NOW),
+            Paper("extra", "Pulsar", "Light curves.", NOW - timedelta(days=2), NOW),
+        ]
+    )
+    matches, check = utils.rank_with_comparison(records, ("pulsar",), 0.0)
+    assert matches[-1].paper.arxiv_id == "late" and len(matches) == 13
+    assert check.mode == "Title keywords" and check.threshold == 0.50
+    (extra,) = check.missed
+    assert extra.rank == 2 and extra.paper.arxiv_id == "extra"
+    assert "No topic words" in extra.exclusion("Keyword", 0.0)

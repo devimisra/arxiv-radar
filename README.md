@@ -16,6 +16,7 @@ Tell arXiv Radar what you study. It ranks recent papers by how closely they matc
 
 - **Follow several topics at once.** Each paper appears once, with its strongest matching topic.
 - **Decide what to read.** Skim the quoted passage and up to three keywords, expand the abstract or open the PDF.
+- **Check what you might have missed.** See which papers ranked highly in a second search but fell outside your results.
 - **Save a reading list.** Download every match, including links, scores, full abstracts and the settings you used.
 
 ## Quick start
@@ -25,7 +26,8 @@ To try the search pictured above, [open the app](https://arxiv-radar.streamlit.a
 1. In the sidebar, enter one [arXiv category code](https://arxiv.org/category_taxonomy) under **arXiv category**.
 2. Enter specific topics under **Research interests**. Separate them with commas or put each on a new line.
 3. Start with **7 days**, **Hybrid** and a **minimum score of 0.45**. Select **Start radar scan**.
-4. Open **Full abstract** to read a passage in context. Select a paper title to visit arXiv, or **Download all matches (.md)** to save all pages in one Markdown file.
+4. Open **Full abstract** to read a passage in context. Select a paper title to visit arXiv.
+5. If **What might you have missed?** appears, review the extra papers. Tick **Include in download** for any you want to keep. The Markdown download includes all pages of matches and any extras you selected.
 
 ### Searches to try
 
@@ -48,6 +50,20 @@ Keep words together when they describe one idea. For example, `pulsar timing` is
 | **Keyword** | Use this for specific terms such as `JWST` or `QLoRA`. It counts topic words in the abstract and needs no model download. | 0.50 |
 
 A paper appears if **any one** of your topics meets the minimum score. The best matches come first, with newer papers first in a tie. Compare scores within the same mode. The scores measure similarity and shouldn't be read as probabilities.
+
+## What might you have missed?
+
+Radar checks the top 10 results of a second ranking on the same submissions and topics. It removes papers already on any page of your main results. For example, a paper about gamma-ray bursts might use only “GRB” in its title. Its abstract could rank second in Semantic search while its Hybrid score of 0.446 falls just below your 0.45 minimum.
+
+| Your scan | Second ranking | Minimum for the second ranking |
+|---|---|---:|
+| Hybrid | Semantic | 0.50 |
+| Semantic | Hybrid | 0.45 |
+| Keyword or Keyword fallback | Keyword matching in titles | 0.50 |
+
+Your slider controls the main results. The extra papers keep their original rank in the second search. Each shows why the main search excluded it. You can still review these suggestions when your main search returns zero matches.
+
+Selecting a paper adds it to a separate section of your download. Your selections last until you start a new scan. This check can surface useful leads, but it only covers the same category and date range.
 
 ## Frequently asked questions
 
@@ -146,6 +162,8 @@ for match in matches[:5]:
 ```
 
 For Semantic search, pass `hybrid=False` alongside the model. For Keyword search, omit the `model` argument. Set `threshold=0.50` to match the starting score for either mode.
+
+To check for additional papers, use `rank_with_comparison` from `utils` with the same arguments. It returns `(matches, comparison)`. When a comparison is available, `comparison.missed` contains each extra paper’s rank in the second search and its best topic and score in each search.
 
 </details>
 

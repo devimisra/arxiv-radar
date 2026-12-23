@@ -8,6 +8,7 @@ import arxiv
 import streamlit as st
 
 from utils import (
+    COMPARISON_LIMIT,
     DEFAULT_SCORES,
     HYBRID_DESCRIPTION,
     Scan,
@@ -16,7 +17,7 @@ from utils import (
     load_embedding_model,
     markdown_text,
     parse_topics,
-    rank_papers,
+    rank_with_comparison,
     valid_category,
 )
 
@@ -46,22 +47,23 @@ def run_scan(category, topics, days, threshold, mode):
             if cutoff <= p.published <= now
         ]
 
+    comparison = None
     if not papers:
         matches = []
     elif mode in ("Hybrid", "Semantic"):
         try:
             with st.spinner(f"Comparing {len(papers):,} papers with your topics…"):
-                matches = rank_papers(
+                matches, comparison = rank_with_comparison(
                     papers, topics, threshold, get_cached_model(), hybrid=mode == "Hybrid"
                 )
         except Exception as exc:
             # Model files or the local inference runtime can be unavailable.
             logging.warning("%s search unavailable (%s)", mode, type(exc).__name__)
             mode = "Keyword fallback"
-            matches = rank_papers(papers, topics, threshold)
+            matches, comparison = rank_with_comparison(papers, topics, threshold)
     else:
-        matches = rank_papers(papers, topics, threshold)
-    return Scan(category, topics, days, threshold, now, mode, len(papers), matches)
+        matches, comparison = rank_with_comparison(papers, topics, threshold)
+    return Scan(category, topics, days, threshold, now, mode, len(papers), matches, comparison)
 
 
 def show_match(match, number):
@@ -80,6 +82,58 @@ def show_match(match, number):
             st.caption("Keywords · " + markdown_text(" · ".join(match.keywords)))
         with st.expander("Full abstract"):
             st.markdown(markdown_text(paper.summary))
+
+
+def show_comparison(scan):
+    comparison = scan.comparison
+    selected = set()
+    if len(scan.matches) == scan.paper_count:
+        return selected
+    if not comparison:
+        st.caption("The extra ranking was unavailable. Your search results are unchanged.")
+        return selected
+    count = len(comparison.missed)
+    if not count:
+        st.caption(
+            f"No extra papers in the {comparison.mode} top {COMPARISON_LIMIT} "
+            f"at a minimum score of {comparison.threshold:.2f}."
+        )
+        return selected
+    with st.expander(
+        f"What might you have missed? · {count} extra {'paper' if count == 1 else 'papers'}",
+        expanded=not scan.matches,
+    ):
+        st.write(
+            f"These papers fell outside your {scan.mode} results but ranked in the top "
+            f"{COMPARISON_LIMIT} for {comparison.mode} at a minimum score of "
+            f"{comparison.threshold:.2f}. Both rankings used the same submissions and topics."
+        )
+        if comparison.mode == "Title keywords":
+            st.caption(
+                "This check looks for your topic words in titles. Keyword search uses abstracts."
+            )
+        st.caption(
+            "Choose any extra papers to include in your download. A new scan clears your selections."
+        )
+        for item in comparison.missed:
+            paper = item.paper
+            with st.container(border=True):
+                st.markdown(
+                    f"**[{markdown_text(paper.title)}]({paper.url})** · [PDF]({paper.pdf_url})"
+                )
+                st.markdown(
+                    f"**{comparison.mode} #{item.rank}** · {item.score:.3f} "
+                    f"for **{markdown_text(item.topic)}**"
+                )
+                st.caption(item.exclusion(scan.mode, scan.threshold))
+                with st.popover("Full abstract"):
+                    st.markdown(markdown_text(paper.summary))
+                if st.checkbox(
+                    "Include in download",
+                    key=f"include_{scan.scanned_at.isoformat()}_{paper.arxiv_id}",
+                ):
+                    selected.add(paper.arxiv_id)
+    return selected
 
 
 def show_scan(scan):
@@ -102,11 +156,17 @@ def show_scan(scan):
         st.info(
             "No abstracts matched at this score. Try lowering the minimum or changing the topics."
         )
+    selected = show_comparison(scan)
+    if not count and not selected:
         return
 
+    label = "Download all matches (.md)"
+    if selected:
+        total = count + len(selected)
+        label = f"Download reading list (.md) · {total} {'paper' if total == 1 else 'papers'}"
     st.download_button(
-        "Download all matches (.md)",
-        data=generate_markdown_report(scan),
+        label,
+        data=generate_markdown_report(scan, selected),
         file_name=f"ArXiv_Radar_{scan.category}_{scan.scanned_at:%Y%m%d}.md",
         mime="text/markdown",
     )
@@ -224,5 +284,8 @@ with st.expander("How matching works"):
         "abstract and divides by the number of words in that topic. It requires at least one match.\n\n"
         "The quoted passage is the sentence closest to the winning topic. It may describe "
         "background or methods. Keywords are drawn from the paper's title and abstract. "
-        "Open the paper to check its conclusions."
+        "Open the paper to check its conclusions.\n\n"
+        f"**What might you have missed?** We check the top {COMPARISON_LIMIT} results of a "
+        "second ranking at its starting score. Hybrid checks Semantic, Semantic checks Hybrid, "
+        "and Keyword checks title words. We only suggest papers missing from all pages of your scan."
     )

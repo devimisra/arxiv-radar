@@ -109,6 +109,59 @@ def test_model_failure_switches_to_labeled_keyword_search(app):
     assert result.matches[0].topic == "supernova"
     assert "keyword coverage" in app.warning[0].value
     assert "Keyword fallback" in utils.generate_markdown_report(result)
+    assert result.comparison.mode == "Title keywords"
+
+
+def test_extra_papers_are_optional_and_belong_to_one_scan(app):
+    # A perfect abstract match with a weak title falls below a strict Hybrid cutoff.
+    model = utils.load_embedding_model.return_value
+    model.encode.side_effect = lambda texts, **kwargs: np.array(
+        [[0.0, 1.0] if t.startswith("Supernova paper") else [1.0, 0.0] for t in texts]
+    )
+    app.slider(key="score_slider_Hybrid").set_value(0.85)
+    with patch.object(st, "download_button") as download:
+        scan(app)
+        assert not app.session_state.scan.matches
+        assert "What might you have missed?" in app.expander[0].label
+        assert len(app.checkbox) == 10
+        assert not download.called
+        app.checkbox[1].check().run()
+        assert not app.exception
+        report = download.call_args.kwargs["data"]
+        assert "0 matches from 12 papers" in report
+        assert "Additional papers you selected" in report
+        assert "Supernova paper 1" in report and "Supernova paper 0" not in report
+        assert "Semantic #2" in report and "Below your minimum of 0.85" in report
+        app.text_area(key="interests_input").set_value("different topics").run()
+        assert download.call_args.kwargs["data"] == report
+        assert model.encode.call_count == 3
+        assert utils.fetch_arxiv_papers.call_count == 1
+        download.reset_mock()
+        scan(app)
+        assert not any(c.value for c in app.checkbox)
+        assert not download.called
+
+
+def test_title_only_suggestions_can_be_added_to_a_keyword_report(app):
+    app.radio[0].set_value("Keyword")
+    app.text_area(key="interests_input").set_value("paper, supernova")
+    records = utils.fetch_arxiv_papers.return_value
+    records[0] = utils.Paper(
+        "extra", "Paper about stars", "A light curve.", records[0].published, records[0].updated
+    )
+    with patch.object(st, "download_button") as download:
+        scan(app)
+        original = download.call_args.kwargs["data"]
+        assert "11 matches from 12 papers" in original and "Paper about stars" not in original
+        app.checkbox[0].check().run()
+        app.selectbox(key="results_page").select(2).run()
+        assert not app.exception
+        report = download.call_args.kwargs["data"]
+        assert "Title keywords #1" in report and "Paper about stars" in report
+        assert "Supernova paper 11" in report
+        app.checkbox[0].uncheck().run()
+        assert download.call_args.kwargs["data"] == original
+        assert not utils.load_embedding_model.called
 
 
 def test_empty_input_and_empty_results(app):

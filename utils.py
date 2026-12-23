@@ -1,5 +1,6 @@
 """Public arXiv metadata, local ranking and extractive paper previews."""
 
+import logging
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ import numpy as np
 
 MODEL_ID = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_SCORES = {"Hybrid": 0.45, "Semantic": 0.50, "Keyword": 0.50}
+COMPARISON_LIMIT = 10
 TITLE_WEIGHT, ABSTRACT_WEIGHT, WORD_WEIGHT = 0.40, 0.40, 0.20
 HYBRID_DESCRIPTION = (
     f"{TITLE_WEIGHT:.0%} title similarity · {ABSTRACT_WEIGHT:.0%} abstract similarity · "
@@ -79,6 +81,35 @@ class Match:
 
 
 @dataclass(frozen=True)
+class MissedPaper:
+    paper: Paper
+    rank: int
+    topic: str
+    score: float
+    primary_topic: str
+    primary_score: float
+
+    def exclusion(self, mode, threshold):
+        if mode.startswith("Keyword") and self.primary_score == 0:
+            return f"{mode} · No topic words in the abstract."
+        # A score just below the cutoff can round up to it at display precision.
+        score = f"{self.primary_score:.3f}"
+        if float(score) >= threshold:
+            return f"{mode} · Just below {threshold:.2f} for {markdown_text(self.primary_topic)}"
+        return (
+            f"{mode} · {score} for {markdown_text(self.primary_topic)} "
+            f"· Below your minimum of {threshold:.2f}"
+        )
+
+
+@dataclass(frozen=True)
+class Comparison:
+    mode: str
+    threshold: float
+    missed: tuple[MissedPaper, ...]
+
+
+@dataclass(frozen=True)
 class Scan:
     category: str
     topics: tuple[str, ...]
@@ -88,6 +119,7 @@ class Scan:
     mode: str
     paper_count: int
     matches: list[Match]
+    comparison: Comparison | None = None
 
 
 def parse_topics(text):
@@ -232,16 +264,25 @@ def _encode(model, texts):
     )
 
 
-def _keyword_matches(papers, topics, threshold):
+def _keyword_scores(texts, topics):
     topic_words = [_words(topic) for topic in topics]
-    for paper in papers:
-        words = _words(paper.summary)
-        scores = [len(words & topic) / max(1, len(topic)) for topic in topic_words]
-        best = max(range(len(topics)), key=scores.__getitem__)
-        if not scores[best] or scores[best] < threshold:
+    scores = np.zeros((len(texts), len(topics)))
+    for i, text in enumerate(texts):
+        words = _words(text)
+        for j, topic in enumerate(topic_words):
+            scores[i, j] = len(words & topic) / max(1, len(topic))
+    return scores
+
+
+def _keyword_matches(papers, topics, threshold, scores):
+    for paper, row in zip(papers, scores):
+        best = int(row.argmax())
+        score = float(row[best])
+        if not score or score < threshold:
             continue
-        excerpt = max(_sentences(paper.summary), key=lambda s: len(_words(s) & topic_words[best]))
-        yield Match(paper, scores[best], topics[best], excerpt, _keywords(paper))
+        words = _words(topics[best])
+        excerpt = max(_sentences(paper.summary), key=lambda s: len(_words(s) & words))
+        yield Match(paper, score, topics[best], excerpt, _keywords(paper))
 
 
 def _hybrid_terms(text):
@@ -270,38 +311,29 @@ def _word_coverage(titles, abstracts, topics):
     return coverage
 
 
-def _semantic_matches(papers, topics, threshold, model, hybrid):
-    topic_vectors = _encode(model, topics)
-    abstracts = [p.summary for p in papers]
-    abstract_scores = np.clip(_encode(model, abstracts) @ topic_vectors.T, -1.0, 1.0)
-    if hybrid:
-        # arxiv.py uses "0" for a missing title. Keep all the evidence in the abstract then.
-        titles = [p.title if p.title.strip() not in ("", "0") else p.summary for p in papers]
-        title_scores = np.clip(_encode(model, titles) @ topic_vectors.T, -1.0, 1.0)
-        coverage = _word_coverage(titles, abstracts, topics)
-        # Combine evidence for the SAME topic before picking the winning topic.
-        scores = np.clip(
-            TITLE_WEIGHT * title_scores
-            + ABSTRACT_WEIGHT * abstract_scores
-            + WORD_WEIGHT * coverage,
-            -1.0,
-            1.0,
-        )
-    else:
-        scores = abstract_scores
+def _hybrid_scores(papers, topics, model, topic_vectors, abstract_scores):
+    # arxiv.py uses "0" for a missing title. Keep all the evidence in the abstract then.
+    titles = [p.title if p.title.strip() not in ("", "0") else p.summary for p in papers]
+    title_scores = np.clip(_encode(model, titles) @ topic_vectors.T, -1.0, 1.0)
+    coverage = _word_coverage(titles, [p.summary for p in papers], topics)
+    # Combine evidence for the SAME topic before picking the winning topic.
+    scores = np.clip(
+        TITLE_WEIGHT * title_scores + ABSTRACT_WEIGHT * abstract_scores + WORD_WEIGHT * coverage,
+        -1.0,
+        1.0,
+    )
+    return scores, (title_scores, abstract_scores, coverage)
 
+
+def _semantic_matches(papers, topics, threshold, model, topic_vectors, scores, components):
     candidates = []
     for i, (paper, row) in enumerate(zip(papers, scores)):
         best = int(row.argmax())
         score = float(row[best])
         if score >= threshold:
             breakdown = None
-            if hybrid:
-                breakdown = HybridScore(
-                    float(title_scores[i, best]),
-                    float(abstract_scores[i, best]),
-                    float(coverage[i, best]),
-                )
+            if components:
+                breakdown = HybridScore(*(float(field[i, best]) for field in components))
             candidates.append((paper, best, score, breakdown, _sentences(paper.summary)))
 
     # Encode sentences only for matches. Bound the temporary matrix on broad scans.
@@ -318,6 +350,86 @@ def _semantic_matches(papers, topics, threshold, model, hybrid):
             yield Match(paper, score, topics[best], excerpt, _keywords(paper), breakdown)
 
 
+def _compare(papers, topics, matches, primary, alternative, mode, cutoff):
+    """Take the other ranking's first page before excluding every primary match."""
+    included = {m.paper.arxiv_id for m in matches}
+    scores = alternative.max(axis=1)
+    ranked = sorted(
+        (i for i, score in enumerate(scores) if float(score) >= cutoff),
+        key=lambda i: (scores[i], papers[i].published),
+        reverse=True,
+    )
+    missed = []
+    for rank, i in enumerate(ranked[:COMPARISON_LIMIT], 1):
+        if papers[i].arxiv_id in included:
+            continue
+        missed.append(
+            MissedPaper(
+                papers[i],
+                rank,
+                topics[int(alternative[i].argmax())],
+                float(scores[i]),
+                topics[int(primary[i].argmax())],
+                float(primary[i].max()),
+            )
+        )
+    return Comparison(mode, cutoff, tuple(missed))
+
+
+def _rank(papers, topics, threshold, model, hybrid, compare):
+    if not papers or not topics:
+        return [], None
+    abstracts = [p.summary for p in papers]
+    if model is None:
+        scores = _keyword_scores(abstracts, topics)
+        candidates = _keyword_matches(papers, topics, threshold, scores)
+    else:
+        topic_vectors = _encode(model, topics)
+        abstract_scores = np.clip(_encode(model, abstracts) @ topic_vectors.T, -1.0, 1.0)
+        scores, components = abstract_scores, None
+        if hybrid:
+            scores, components = _hybrid_scores(
+                papers, topics, model, topic_vectors, abstract_scores
+            )
+        candidates = _semantic_matches(
+            papers, topics, threshold, model, topic_vectors, scores, components
+        )
+    matches = sorted(candidates, key=lambda m: (m.score, m.paper.published), reverse=True)
+    if not compare:
+        return matches, None
+
+    # Reuse the same papers and abstract vectors. Only Semantic scans need extra inference.
+    if model is None:
+        mode, cutoff = "Title keywords", DEFAULT_SCORES["Keyword"]
+    elif hybrid:
+        mode, cutoff = "Semantic", DEFAULT_SCORES["Semantic"]
+    else:
+        mode, cutoff = "Hybrid", DEFAULT_SCORES["Hybrid"]
+    if len(matches) == len(papers):
+        return matches, Comparison(mode, cutoff, ())
+
+    if model is None:
+        titles = [p.title if p.title.strip() != "0" else "" for p in papers]
+        alternative = _keyword_scores(titles, topics)
+    elif hybrid:
+        alternative = abstract_scores
+    else:
+        try:
+            alternative, _ = _hybrid_scores(papers, topics, model, topic_vectors, abstract_scores)
+        except Exception as exc:
+            # A failed title comparison must not replace a successful Semantic scan.
+            logging.warning("Hybrid comparison unavailable (%s)", type(exc).__name__)
+            return matches, None
+    return matches, _compare(papers, topics, matches, scores, alternative, mode, cutoff)
+
+
+def rank_with_comparison(
+    papers, topics, threshold, model=None, *, hybrid=True
+) -> tuple[list[Match], Comparison | None]:
+    """Return normal matches and a separate check for papers the scan excluded."""
+    return _rank(papers, topics, threshold, model, hybrid, compare=True)
+
+
 def rank_papers(papers, topics, threshold, model=None, *, hybrid=True) -> list[Match]:
     """Score each abstract against its strongest topic and quote its closest sentence.
 
@@ -325,13 +437,8 @@ def rank_papers(papers, topics, threshold, model=None, *, hybrid=True) -> list[M
     Pass hybrid=False for abstract-only cosine similarity. Without a model,
     use the fraction of distinct topic words in the abstract.
     """
-    if not papers or not topics:
-        return []
-    if model is None:
-        matches = _keyword_matches(papers, topics, threshold)
-    else:
-        matches = _semantic_matches(papers, topics, threshold, model, hybrid)
-    return sorted(matches, key=lambda m: (m.score, m.paper.published), reverse=True)
+    matches, _ = _rank(papers, topics, threshold, model, hybrid, compare=False)
+    return matches
 
 
 def markdown_text(text):
@@ -339,7 +446,7 @@ def markdown_text(text):
     return re.sub(r"([\\`*_\[\]<>|])", r"\\\1", text)
 
 
-def generate_markdown_report(scan: Scan):
+def generate_markdown_report(scan: Scan, selected_ids=()):
     """Use only the completed scan so sidebar edits cannot relabel old results."""
     lines = [
         "# arXiv Radar",
@@ -373,4 +480,28 @@ def generate_markdown_report(scan: Scan):
                 markdown_text(paper.summary),
             ]
         )
+    if scan.comparison:
+        comparison = scan.comparison
+        extras = [m for m in comparison.missed if m.paper.arxiv_id in selected_ids]
+        if extras:
+            lines.extend(
+                [
+                    "---",
+                    "## Additional papers you selected",
+                    f"{comparison.mode} top {COMPARISON_LIMIT} · Minimum score {comparison.threshold:.2f}",
+                ]
+            )
+        for item in extras:
+            paper = item.paper
+            lines.extend(
+                [
+                    f"### [{markdown_text(paper.title)}]({paper.url})",
+                    f"**Submitted** {paper.published:%Y-%m-%d} · **Updated** {paper.updated:%Y-%m-%d} · "
+                    f"[PDF]({paper.pdf_url})",
+                    f"**{comparison.mode} #{item.rank}** · {markdown_text(item.topic)} · {item.score:.3f}",
+                    item.exclusion(scan.mode, scan.threshold),
+                    "**Abstract**",
+                    markdown_text(paper.summary),
+                ]
+            )
     return "\n\n".join(lines) + "\n"

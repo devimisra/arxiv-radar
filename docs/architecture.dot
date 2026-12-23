@@ -12,7 +12,7 @@ digraph Radar {
   { rank=same; cache; topics }
   form -> {cache topics}
 
-  score [label=<<B>Score each paper for each topic</B><BR/><FONT POINT-SIZE="12" COLOR="#D3E5FD">Run the selected mode on the Streamlit server</FONT>>,
+  score [label=<<B>Score each paper for each topic</B><BR/><FONT POINT-SIZE="12" COLOR="#D3E5FD">Reuse the same submissions for both rankings</FONT>>,
          fillcolor="#172F4E", color="#172F4E", fontcolor="white"]
   cache -> score
   topics -> score
@@ -28,6 +28,9 @@ digraph Radar {
           fillcolor="#172F4E", color="#172F4E", fontcolor="white"]
   {hybrid semantic keyword} -> ranker
   preview [label=<<B>Search results</B><BR/><FONT POINT-SIZE="12">Excerpts, keywords and links</FONT>>]
-  export [label=<<B>Markdown download</B><BR/><FONT POINT-SIZE="12">All matches and scan settings</FONT>>]
-  ranker -> {preview export}
+  extras [label=<<B>What might you have missed?</B><BR/><FONT POINT-SIZE="12">Check a second ranking’s top 10<BR/>Exclude all main results</FONT>>,
+          fillcolor="#DDF5EE", color="#59B3A1", fontcolor="#075E53"]
+  export [label=<<B>Markdown download</B><BR/><FONT POINT-SIZE="12">All matches, selected extras and scan settings</FONT>>]
+  ranker -> {preview extras}
+  {preview extras} -> export
 }
