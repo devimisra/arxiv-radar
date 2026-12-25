@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import utils
+from terminology import candidate_terms
 from utils import (
     Paper,
     Scan,
@@ -305,3 +306,76 @@ def test_keyword_comparison_checks_all_pages_and_preserves_zero_hit_rule():
     (extra,) = check.missed
     assert extra.rank == 2 and extra.paper.arxiv_id == "extra"
     assert "No topic words" in extra.exclusion("Keyword", 0.0)
+
+
+def test_terms_are_supported_by_the_scanned_text():
+    papers = [
+        paper("Gamma-ray bursts (GRBs) and supernovae. A supernova (SN).", 1),
+        paper("Gamma-ray bursts (GRBs) and supernova (UV).", 2),
+    ]
+    terms = candidate_terms(papers, ("gamma ray bursts", "supernova", "grb"))
+    by_name = {term.text: term for term in terms}
+    assert set(by_name) == {"gamma ray burst GRB", "GRBs", "supernovae", "supernova SN", "SN"}
+    assert by_name["gamma ray burst GRB"].evidence == "Gamma-ray bursts (GRBs)"
+    assert all(term.source_url == papers[0].url for term in terms)
+    assert all(term.evidence in papers[0].summary for term in terms)
+    reverse = candidate_terms(papers, ("SN", "GRBs"))
+    assert {term.text for term in reverse} == {"supernova", "Gamma-ray bursts"}
+    assert not candidate_terms(papers, ("unrelated", "C++", "[.*]"))
+
+
+def test_keyword_suggestions_exclude_existing_and_zero_hit_papers():
+    records = [
+        paper("A large language model (LLM).", 1),
+        paper("A compact LLM.", 2),
+        paper("Unrelated studies.", 3),
+    ]
+    topics = ("large language model",)
+    for threshold in (0, 0.5, 1):
+        matches, check = utils.rank_with_comparison(records, topics, threshold)
+        assert [m.paper for m in matches] == records[:1]
+        (suggestion,) = check.suggestions
+        assert suggestion.additions == (records[1],)
+        rerun = rank_papers(records, (*topics, suggestion.term.text), threshold)
+        assert {m.paper for m in rerun} == set(records[:2])
+
+
+@pytest.mark.parametrize("hybrid", [True, False])
+def test_term_previews_reuse_vectors_and_match_reranking(hybrid):
+    records = [paper("A pulsar.", 1), paper("Different pulsars.", 2)]
+    vectors = {
+        "pulsar": [1.0, 0.0],
+        "pulsars": [0.0, 1.0],
+        "A pulsar.": [1.0, 0.0],
+        "Different pulsars.": [0.0, 1.0],
+        "A study of pulsar timing": [0.0, 1.0],
+    }
+    model = Mock()
+    model.encode.side_effect = lambda items, **kwargs: np.array([vectors[t] for t in items])
+    matches, check = utils.rank_with_comparison(records, ("pulsar",), 0.55, model, hybrid=hybrid)
+    assert [m.paper for m in matches] == records[:1]
+    (preview,) = check.suggestions
+    assert preview.additions == (records[1],)
+    assert [c.args[0] for c in model.encode.call_args_list] == [
+        ["pulsar"],
+        [p.summary for p in records],
+        [p.title for p in records],
+        ["pulsars"],
+    ]
+    rerun = rank_papers(records, ("pulsar", preview.term.text), 0.55, model, hybrid=hybrid)
+    assert {m.paper for m in rerun} == set(records)
+
+
+def test_failed_term_inference_preserves_main_and_missed_papers():
+    records = [paper("Pulsars.", 1), paper("A pulsar.", 2)]
+    model = Mock()
+    model.encode.side_effect = [
+        np.array([[1.0]]),
+        np.array([[0.7], [1.0]]),
+        np.array([[0.0], [1.0]]),
+        OSError(),
+    ]
+    matches, check = utils.rank_with_comparison(records, ("pulsar",), 0.60, model)
+    assert [m.paper for m in matches] == records[1:]
+    assert [m.paper for m in check.missed] == records[:1]
+    assert check.suggestions == ()

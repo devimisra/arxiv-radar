@@ -11,6 +11,8 @@ from threading import Lock
 import arxiv
 import numpy as np
 
+from terminology import Term, candidate_terms
+
 
 MODEL_ID = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_SCORES = {"Hybrid": 0.45, "Semantic": 0.50, "Keyword": 0.50}
@@ -103,10 +105,17 @@ class MissedPaper:
 
 
 @dataclass(frozen=True)
+class Suggestion:
+    term: Term
+    additions: tuple[Paper, ...]
+
+
+@dataclass(frozen=True)
 class Comparison:
     mode: str
     threshold: float
     missed: tuple[MissedPaper, ...]
+    suggestions: tuple[Suggestion, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -311,11 +320,14 @@ def _word_coverage(titles, abstracts, topics):
     return coverage
 
 
-def _hybrid_scores(papers, topics, model, topic_vectors, abstract_scores):
+def _titles(papers):
     # arxiv.py uses "0" for a missing title. Keep all the evidence in the abstract then.
-    titles = [p.title if p.title.strip() not in ("", "0") else p.summary for p in papers]
-    title_scores = np.clip(_encode(model, titles) @ topic_vectors.T, -1.0, 1.0)
-    coverage = _word_coverage(titles, [p.summary for p in papers], topics)
+    return [p.title if p.title.strip() not in ("", "0") else p.summary for p in papers]
+
+
+def _hybrid_scores(papers, topics, title_vectors, topic_vectors, abstract_scores):
+    title_scores = np.clip(title_vectors @ topic_vectors.T, -1.0, 1.0)
+    coverage = _word_coverage(_titles(papers), [p.summary for p in papers], topics)
     # Combine evidence for the SAME topic before picking the winning topic.
     scores = np.clip(
         TITLE_WEIGHT * title_scores + ABSTRACT_WEIGHT * abstract_scores + WORD_WEIGHT * coverage,
@@ -350,9 +362,52 @@ def _semantic_matches(papers, topics, threshold, model, topic_vectors, scores, c
             yield Match(paper, score, topics[best], excerpt, _keywords(paper), breakdown)
 
 
-def _compare(papers, topics, matches, primary, alternative, mode, cutoff):
+def _suggestions(
+    papers, topics, threshold, included, missed, model, abstract_vectors, title_vectors
+):
+    """Score only the extra terms. A paper qualifies if any topic clears the cutoff."""
+    terms = candidate_terms(papers, topics)
+    if not terms:
+        return ()
+    queries = [term.text for term in terms]
+    if model is None:
+        scores = _keyword_scores([p.summary for p in papers], queries)
+    else:
+        vectors = _encode(model, queries)
+        scores = np.clip(abstract_vectors @ vectors.T, -1.0, 1.0)
+        if title_vectors is not None:
+            scores, _ = _hybrid_scores(papers, queries, title_vectors, vectors, scores)
+
+    flagged = {m.paper.arxiv_id for m in missed}
+    suggestions = []
+    seen = set()
+    for term, column in zip(terms, scores.T):
+        extra = [
+            i
+            for i, score in enumerate(column)
+            if papers[i].arxiv_id not in included
+            and float(score) >= threshold
+            and (model is not None or score > 0)
+        ]
+        ids = frozenset(papers[i].arxiv_id for i in extra)
+        if not ids or ids in seen:
+            continue
+        seen.add(ids)
+        extra.sort(
+            key=lambda i: (papers[i].arxiv_id in flagged, column[i], papers[i].published),
+            reverse=True,
+        )
+        suggestions.append(Suggestion(term, tuple(papers[i] for i in extra)))
+
+    def priority(suggestion):
+        recovered = sum(p.arxiv_id in flagged for p in suggestion.additions)
+        return recovered, len(suggestion.additions)
+
+    return tuple(sorted(suggestions, key=priority, reverse=True)[:5])
+
+
+def _compare(papers, topics, included, primary, alternative, cutoff):
     """Take the other ranking's first page before excluding every primary match."""
-    included = {m.paper.arxiv_id for m in matches}
     scores = alternative.max(axis=1)
     ranked = sorted(
         (i for i, score in enumerate(scores) if float(score) >= cutoff),
@@ -373,23 +428,26 @@ def _compare(papers, topics, matches, primary, alternative, mode, cutoff):
                 float(primary[i].max()),
             )
         )
-    return Comparison(mode, cutoff, tuple(missed))
+    return tuple(missed)
 
 
 def _rank(papers, topics, threshold, model, hybrid, compare):
     if not papers or not topics:
         return [], None
     abstracts = [p.summary for p in papers]
+    abstract_vectors = title_vectors = None
     if model is None:
         scores = _keyword_scores(abstracts, topics)
         candidates = _keyword_matches(papers, topics, threshold, scores)
     else:
         topic_vectors = _encode(model, topics)
-        abstract_scores = np.clip(_encode(model, abstracts) @ topic_vectors.T, -1.0, 1.0)
+        abstract_vectors = _encode(model, abstracts)
+        abstract_scores = np.clip(abstract_vectors @ topic_vectors.T, -1.0, 1.0)
         scores, components = abstract_scores, None
         if hybrid:
+            title_vectors = _encode(model, _titles(papers))
             scores, components = _hybrid_scores(
-                papers, topics, model, topic_vectors, abstract_scores
+                papers, topics, title_vectors, topic_vectors, abstract_scores
             )
         candidates = _semantic_matches(
             papers, topics, threshold, model, topic_vectors, scores, components
@@ -398,7 +456,7 @@ def _rank(papers, topics, threshold, model, hybrid, compare):
     if not compare:
         return matches, None
 
-    # Reuse the same papers and abstract vectors. Only Semantic scans need extra inference.
+    # Reuse the same submissions and vectors for all checks.
     if model is None:
         mode, cutoff = "Title keywords", DEFAULT_SCORES["Keyword"]
     elif hybrid:
@@ -415,12 +473,24 @@ def _rank(papers, topics, threshold, model, hybrid, compare):
         alternative = abstract_scores
     else:
         try:
-            alternative, _ = _hybrid_scores(papers, topics, model, topic_vectors, abstract_scores)
+            alternative, _ = _hybrid_scores(
+                papers, topics, _encode(model, _titles(papers)), topic_vectors, abstract_scores
+            )
         except Exception as exc:
             # A failed title comparison must not replace a successful Semantic scan.
             logging.warning("Hybrid comparison unavailable (%s)", type(exc).__name__)
             return matches, None
-    return matches, _compare(papers, topics, matches, scores, alternative, mode, cutoff)
+    included = {m.paper.arxiv_id for m in matches}
+    missed = _compare(papers, topics, included, scores, alternative, cutoff)
+    try:
+        suggestions = _suggestions(
+            papers, topics, threshold, included, missed, model, abstract_vectors, title_vectors
+        )
+    except Exception as exc:
+        # A failed extra batch must not switch a completed scan to Keyword fallback.
+        logging.warning("Topic previews unavailable (%s)", type(exc).__name__)
+        suggestions = ()
+    return matches, Comparison(mode, cutoff, missed, suggestions)
 
 
 def rank_with_comparison(

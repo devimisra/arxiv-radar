@@ -22,6 +22,7 @@ from utils import (
 )
 
 PAGE_SIZE = 10
+INTEREST_LIMIT = 1000
 
 st.set_page_config(page_title="arXiv Radar", layout="wide")
 
@@ -136,6 +137,81 @@ def show_comparison(scan):
     return selected
 
 
+def updated_interests(terms):
+    draft = st.session_state.interests_input
+    existing = {topic.casefold() for topic in parse_topics(draft)}
+    new = [term for term in terms if term.casefold() not in existing]
+    return "\n".join(filter(None, [draft, *new]))
+
+
+def add_interests(terms):
+    """Append to the current draft. The completed scan and its report stay unchanged."""
+    updated = updated_interests(terms)
+    if len(updated) <= INTEREST_LIMIT:
+        st.session_state.interests_input = updated
+
+
+def show_suggestions(scan):
+    if not scan.comparison or not scan.comparison.suggestions:
+        return
+    suggestions = scan.comparison.suggestions
+    flagged = {item.paper.arxiv_id for item in scan.comparison.missed}
+    all_ids = {paper.arxiv_id for s in suggestions for paper in s.additions}
+    total = len(all_ids)
+    with st.expander(
+        f"Try related search terms · {total} more {'paper' if total == 1 else 'papers'}"
+    ):
+        st.write(
+            f"These terms come from the papers in your last scan. Each count shows new matches "
+            f"at your {scan.mode} minimum of {scan.threshold:.2f}. Select terms to preview the "
+            "papers they would add. Some terms find the same papers."
+        )
+        selected = []
+        extra = {}
+        for i, suggestion in enumerate(suggestions):
+            term = suggestion.term
+            if st.checkbox(
+                f"**{markdown_text(term.text)}** · +{len(suggestion.additions)}",
+                key=f"term_{scan.scanned_at.isoformat()}_{i}",
+            ):
+                selected.append(term.text)
+                for paper in suggestion.additions:
+                    extra[paper.arxiv_id] = paper
+            st.caption(f"From [“{markdown_text(term.evidence)}”]({term.source_url})")
+        if not selected:
+            return
+
+        count = len(extra)
+        st.markdown(
+            f"**{count} new {'match' if count == 1 else 'matches'}** · "
+            f"{len(scan.matches) + count} total for this scan"
+        )
+        if count > PAGE_SIZE:
+            st.caption(f"Showing the first {PAGE_SIZE} new papers.")
+        preview = sorted(extra.values(), key=lambda p: p.arxiv_id in flagged, reverse=True)
+        for paper in preview[:PAGE_SIZE]:
+            note = " · Also in **What might you have missed?**" if paper.arxiv_id in flagged else ""
+            st.markdown(f"- [{markdown_text(paper.title)}]({paper.url}){note}")
+
+        updated = updated_interests(selected)
+        if updated == st.session_state.interests_input:
+            st.info("These terms are in Research interests. Start a new scan to use them.")
+        elif len(updated) > INTEREST_LIMIT:
+            st.warning(
+                "Shorten Research interests or select fewer terms to fit the character limit."
+            )
+        else:
+            st.button(
+                "Add to research interests",
+                key="add_terms",
+                on_click=add_interests,
+                args=(selected,),
+            )
+            st.caption(
+                "This edits the sidebar. Start a new scan when you’re ready to update results."
+            )
+
+
 def show_scan(scan):
     count = len(scan.matches)
     st.subheader(f"{count:,} {'match' if count == 1 else 'matches'} in {scan.category}")
@@ -157,6 +233,7 @@ def show_scan(scan):
             "No abstracts matched at this score. Try lowering the minimum or changing the topics."
         )
     selected = show_comparison(scan)
+    show_suggestions(scan)
     if not count and not selected:
         return
 
@@ -214,7 +291,7 @@ with st.sidebar:
         "Research interests",
         "supernova, supernova remnants, gamma ray bursts",
         key="interests_input",
-        max_chars=1000,
+        max_chars=INTEREST_LIMIT,
         help="Separate topics with commas or new lines.",
     )
     topics = parse_topics(interest_text)
@@ -287,5 +364,8 @@ with st.expander("How matching works"):
         "Open the paper to check its conclusions.\n\n"
         f"**What might you have missed?** We check the top {COMPARISON_LIMIT} results of a "
         "second ranking at its starting score. Hybrid checks Semantic, Semantic checks Hybrid, "
-        "and Keyword checks title words. We only suggest papers missing from all pages of your scan."
+        "and Keyword checks title words. We only suggest papers missing from all pages of your scan.\n\n"
+        "**Try related search terms** looks for abbreviations and word forms in the same titles "
+        "and abstracts. It shows up to five suggestions that would add matches at your current "
+        "scan settings. Check the linked sources for ambiguous terms."
     )

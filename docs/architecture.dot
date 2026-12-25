@@ -31,6 +31,9 @@ digraph Radar {
   extras [label=<<B>What might you have missed?</B><BR/><FONT POINT-SIZE="12">Check a second ranking’s top 10<BR/>Exclude all main results</FONT>>,
           fillcolor="#DDF5EE", color="#59B3A1", fontcolor="#075E53"]
   export [label=<<B>Markdown download</B><BR/><FONT POINT-SIZE="12">All matches, selected extras and scan settings</FONT>>]
-  ranker -> {preview extras}
+  terms [label=<<B>Try related search terms</B><BR/><FONT POINT-SIZE="12">Test terms from the papers<BR/>Preview new matches</FONT>>]
+  edit [label=<<B>Research interests</B><BR/><FONT POINT-SIZE="12">Add terms for the next scan</FONT>>]
+  ranker -> {preview extras terms}
+  terms -> edit
   {preview extras} -> export
 }

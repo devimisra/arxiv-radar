@@ -176,6 +176,50 @@ def test_empty_input_and_empty_results(app):
     assert not utils.load_embedding_model.called
 
 
+def test_preview_counts_overlap_and_preserves_draft_and_report(app):
+    now = datetime.now(timezone.utc)
+    texts = ["A pulsar.", "Pulsars in galaxies.", "Pulsars.", "Galaxies."]
+    utils.fetch_arxiv_papers.return_value = [
+        utils.Paper(str(i), f"Record {i}", text, now - timedelta(hours=1), now)
+        for i, text in enumerate(texts)
+    ]
+    app.radio[0].set_value("Keyword")
+    app.text_area(key="interests_input").set_value("pulsar, galaxy")
+    with patch.object(st, "download_button") as download:
+        scan(app)
+        report = download.call_args.kwargs["data"]
+        assert "1 matches from 4 papers" in report
+        assert len(app.checkbox) == 2
+        assert all("+2" in c.label for c in app.checkbox)
+        app.checkbox[0].check()
+        app.checkbox[1].check().run()
+        assert any("3 new matches" in m.value for m in app.markdown)
+        assert sum("Record 1" in m.value for m in app.markdown) == 1
+        draft = "pulsar, galaxy, edited, pulsars"
+        app.text_area(key="interests_input").set_value(draft).run()
+        app.button(key="add_terms").click().run()
+        assert not app.exception
+        assert app.text_area(key="interests_input").value == draft + "\ngalaxies"
+        assert download.call_args.kwargs["data"] == report
+        assert utils.fetch_arxiv_papers.call_count == 1
+        scan(app)
+        assert len(app.session_state.scan.matches) == 4
+        assert not app.checkbox
+        assert not utils.load_embedding_model.called
+
+
+def test_term_suggestions_can_rescue_empty_results_and_respect_input_limit(app):
+    app.radio[0].set_value("Keyword")
+    app.text_area(key="interests_input").set_value("supernovae")
+    scan(app)
+    assert not app.session_state.scan.matches
+    app.checkbox[0].check().run()
+    assert any("12 new matches" in m.value for m in app.markdown)
+    app.text_area(key="interests_input").set_value("x" * 1000).run()
+    assert "character limit" in app.warning[0].value
+    assert not any(b.key == "add_terms" for b in app.button)
+
+
 @pytest.mark.parametrize("code", [429, 503])
 def test_arxiv_errors_are_distinct(app, code):
     utils.fetch_arxiv_papers.side_effect = arxiv.HTTPError("https://example.org", 0, code)

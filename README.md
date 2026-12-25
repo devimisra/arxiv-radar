@@ -17,6 +17,7 @@ Tell arXiv Radar what you study. It ranks recent papers by how closely they matc
 - **Follow several topics at once.** Each paper appears once, with its strongest matching topic.
 - **Decide what to read.** Skim the quoted passage and up to three keywords, expand the abstract or open the PDF.
 - **Check what you might have missed.** See which papers ranked highly in a second search but fell outside your results.
+- **Try related search terms.** Preview the papers you could find by adding an abbreviation or a different word form.
 - **Save a reading list.** Download every match, including links, scores, full abstracts and the settings you used.
 
 ## Quick start
@@ -64,6 +65,16 @@ Radar checks the top 10 results of a second ranking on the same submissions and 
 Your slider controls the main results. The extra papers keep their original rank in the second search. Each shows why the main search excluded it. You can still review these suggestions when your main search returns zero matches.
 
 Selecting a paper adds it to a separate section of your download. Your selections last until you start a new scan. This check can surface useful leads, but it only covers the same category and date range.
+
+## Try related search terms
+
+When authors write “gamma-ray bursts (GRBs)”, Radar can try `gamma ray burst GRB` as an extra topic. It also checks word forms such as `supernovae` for `supernova`. Each suggestion links to a paper that uses the wording.
+
+1. Open **Try related search terms** when it appears. The number beside each term counts the extra matches it would add to your last scan.
+2. Select one or more terms to preview up to ten titles. The total counts each new paper once, even when several terms find it. Review the titles because abbreviations can have several meanings.
+3. Choose **Add to research interests** to append the terms in the sidebar. Your results and download stay the same until you select **Start radar scan** again. The rolling date window may change between scans.
+
+Radar tests up to 16 candidate terms using the same papers, mode and minimum score. It shows up to five suggestions with distinct sets of new matches, prioritizing those that recover papers from **What might you have missed?** If none add matches, this section stays hidden. All suggestions use the titles and abstracts already fetched for your scan.
 
 ## Frequently asked questions
 
@@ -164,6 +175,8 @@ for match in matches[:5]:
 For Semantic search, pass `hybrid=False` alongside the model. For Keyword search, omit the `model` argument. Set `threshold=0.50` to match the starting score for either mode.
 
 To check for additional papers, use `rank_with_comparison` from `utils` with the same arguments. It returns `(matches, comparison)`. When a comparison is available, `comparison.missed` contains each extra paper’s rank in the second search and its best topic and score in each search.
+
+Each item in `comparison.suggestions` contains a proposed `term` with its source and a tuple of additional papers in `additions`. See [how Radar finds terms](terminology.py).
 
 </details>
 
